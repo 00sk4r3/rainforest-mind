@@ -1,6 +1,7 @@
 ---
 name: semear
 description: Use quando o usuário quiser saber o que criar NESTE repositório — skill, agente, hook ou trava. Lê o histórico do que este trabalho já tropeçou (observações, relatórios, ideias abertas) e devolve propostas com a evidência de cada uma. Propõe e para; não executa.
+argument-hint: '[vazio olha o projeto atual; ou o slug de outro]'
 ---
 
 # Semear
@@ -34,6 +35,12 @@ Devolve: **observações** (o que já deu errado aqui — cada uma é um defeito
 com `ao_colher` dizendo o que fazer), **ideias abertas** (já propostas, não
 reproponha), **relatórios** (incidentes com método e números; o título carrega a
 lição) e **mapas de legado**, se a `arqueologia` já tiver levantado alguma fatia.
+
+Cada observação sai com o status e, desde a #796, com o destino da colheita.
+`[colhida → pendente]` é família **aberta**: a colheita registrou que ainda não
+há conserto. `[colhida → texto]` que volta a acontecer depois da data da
+colheita mostra que o texto não bastou, e a próxima proposta para essa família é
+mecanismo.
 
 ### E a arqueologia?
 
@@ -79,6 +86,19 @@ O achado entra no mesmo método abaixo, e a citação é o transcript com a linh
 positivo e levar o repo para onde não devia — ele escolhe as sessões, e escolhe
 o que vira trabalho. Lente da skill `retro` (mattpocock/skills v1.3, MIT).
 
+## Lente ICM
+
+A lente mede como o contexto do repo está organizado: os caminhos citados e o
+tamanho do que carrega na abertura. Roda só quando o dev chama `/semear`, sem
+hook. O comando é `node scripts/lente-icm.cjs [--raiz <dir>]`. Ele mede e não
+propõe; quem propõe é a janela.
+
+Cada proposta vinda da lente cola o `comando:` e as linhas da medição que a
+sustentam. Sem isso, não sai.
+
+O detalhe (faixas, o agente sem memória e o que fica fora da lente) está em
+`references/lente-icm.md`.
+
 ## O método
 
 1. **Agrupe por família, não por item.** Três observações sobre relato de agente
@@ -95,11 +115,15 @@ o que vira trabalho. Lente da skill `retro` (mattpocock/skills v1.3, MIT).
    verificável: nessa ordem. Texto por último, e assumido como o mais fraco.
 5. **Diga como se saberia que funcionou**, de forma falsificável: qual comando,
    qual saída. Proposta sem isso vira debate de opinião na hora de avaliar.
+6. **"Falta o mecanismo X" leva a busca que provou a ausência**, com o comando
+   e a saída colados, no código **e** nos documentos do repo (`DESIGN.md`,
+   `docs/`, README). Lugar vazio não prova ausência: o mecanismo pode existir
+   com outro nome. Na #796, um `grep` pelos nomes das pastas voltou vazio, e o
+   mecanismo existia no `DESIGN.md` como `Get-PastaSemHoras`.
 
 ## A regra que sustenta a skill
 
-**Toda proposta cita o registro que a origina** — id da observação, arquivo do
-relatório, data. Sem registro, não se propõe.
+**Toda proposta cita o registro que a origina, ou a medição que a sustenta** — id da observação, arquivo do relatório e data, ou o comando e a saída colados de uma medição deste repositório. Sem registro nem medição, não se propõe; boa prática genérica continua fora.
 
 Isso não é formalidade: é o que separa esta skill do recomendador oficial. Sem a
 citação ela vira uma segunda opinião genérica sobre boas práticas, e aí o usuário
@@ -108,7 +132,7 @@ tem duas ferramentas fazendo a mesma coisa, uma delas pior.
 ## Fechar
 
 Apresente as propostas numeradas, cada uma com: **o que impede**, **a evidência**
-(id ou arquivo), **o mecanismo** e **como se saberia**. Então **pare**.
+(id, arquivo ou medição), **o mecanismo** e **como se saberia**. Então **pare**.
 
 Ele escolhe. O que ele aceitar vira trabalho — pelo fluxo, se for grande
 (`Skill(brainstorm)`), ou direto, se for pequeno. O que ele não escolher agora
@@ -118,3 +142,27 @@ hora errada é semente, não lixo.
 **Condição de parada**: esta skill não cria arquivo nenhum. Nem skill, nem hook,
 nem agente. Ela propõe — e proposta que já veio implementada não é proposta, é
 fato consumado com pergunta retórica em cima.
+
+## Ao ser chamada por /rainforest-mind:semear
+
+Rode `node scripts/semear.cjs` sobre o argumento recebido — ou,
+vazio, sobre o projeto atual.
+
+A fonte é o **histórico**: observações da regra 13, relatórios de incidente e
+ideias abertas. Agrupe por família e ordene por reincidência — o que aconteceu
+duas vezes vai voltar.
+
+**Toda proposta cita o registro que a origina.** Sem registro, não se propõe: é o
+que separa esta skill do recomendador oficial da Anthropic, que olha o código e
+não conhece o que este trabalho já sofreu.
+
+Cada proposta traz **o que ela impede**, a **evidência**, o **mecanismo** (hook
+com exit code > campo obrigatório > condição de parada > texto, nessa ordem) e
+**como se saberia que funcionou**, com comando e saída.
+
+Então **pare**. Ela não cria arquivo nenhum. O que ele aceitar vira trabalho
+depois; o que ele não escolher agora é plantado com gancho, não descartado.
+
+O que criar por **stack** — framework, banco, testes, CI — é outra pergunta e tem
+dono oficial: a skill `claude-automation-recommender`, do plugin
+`claude-code-setup`. Aponte para ela em vez de opinar.

@@ -134,6 +134,42 @@ caso('bash -c "$x" (ilegível) em subagente', r.status, 2);
 r = rodar('eval "$x"');
 caso('eval "$x" (ilegível) em subagente', r.status, 2);
 
+// zerar-issues-14, tarefa 5 (achado 2): here-string que alimenta um shell é o
+// script, e `$'...'` como script de eval ou de here-string é ilegível.
+r = rodar(`bash <<<$'gh issue close 12'`);
+caso("(achado 2) bash <<<$'gh issue close 12' em subagente", r.status, 2);
+
+r = rodar(`bash <<< $'gh issue close 12'`);
+caso("(achado 2) bash <<< $'gh issue close 12' (com espaço) em subagente", r.status, 2);
+
+r = rodar(`eval $'echo hi\\ngh issue close 12'`);
+caso("(achado 2) eval $'echo hi\\ngh issue close 12' (\\n literal) em subagente", r.status, 2);
+
+r = rodar(`eval $'gh\\tissue close 12'`);
+caso("(achado 2) eval $'gh\\tissue close 12' em subagente", r.status, 2);
+
+r = rodar(`bash <<< 'gh issue close 12'`);
+caso("(achado 2) bash <<< 'gh issue close 12' em subagente", r.status, 2);
+
+r = rodar(`cat <<< $'texto'`);
+caso("(achado 2) cat <<< $'texto' (não é shell) em subagente", r.status, 0);
+
+r = rodar(`bash <<<"echo hi"`);
+caso('(achado 2) bash <<<"echo hi" em subagente', r.status, 0);
+
+// Revisao de seguranca do commit 6b306b39: o bash usa o ULTIMO here-string, e o
+// `$'` no meio do texto do eval tambem e ilegivel.
+r = rodar(`bash <<< 'echo' <<< $'gh issue close 12'`);
+caso("(rev 6b306b39) dois here-strings, o segundo com gh, em subagente", r.status, 2);
+
+r = rodar(`eval "echo hi;" $'gh issue close 12'`);
+caso("(rev 6b306b39) eval com $' no meio do texto em subagente", r.status, 2);
+
+// Revisao de seguranca do commit c66b56ee: o here-string do fish passa pela regra
+// do fish (contrabarra e chaves sao ilegiveis), nao pela do bash.
+r = rodar(`fish <<< 'g{h,} issue close 12'`);
+caso("(rev c66b56ee) fish <<< com chaves em subagente", r.status, 2);
+
 r = rodar("cat > /tmp/x.sh <<'EOF'\ngh issue close 12\nEOF");
 caso("cat > /tmp/x.sh <<'EOF' com gh issue close 12 no corpo em subagente", r.status, 2);
 
@@ -367,6 +403,55 @@ const casosRevisao = [
   [`powershell -NoProfile -File ${ps1Abs}`, 2, "(revisão) powershell -File <.ps1>"],
   ["./m.ps1", 2, "(revisão) ./m.ps1 (caminho direto)"],
   ['pwsh -Command "gh issue close 12"', 2, "(revisão) pwsh -Command com gh issue close"],
+  // zerar-issues-14, revisão 2: .ps1 relativo, -ec, here-string de dado, regex com $' e $IFS.
+  ["pwsh -File m.ps1", 2, "(r14 rev 2) pwsh -File <.ps1 relativo>"],
+  ["pwsh m.ps1", 2, "(r14 rev 2) pwsh <.ps1 relativo>"],
+  ["pwsh -nop -ec Z2ggaXNzdWUgY2xvc2UgMTI=", 2, "(r14 rev 2) pwsh -ec (apelido de -EncodedCommand)"],
+  ['bash ./deploy.sh <<< "$answer"', 0, "(r14 rev 2) here-string como dado de script de arquivo"],
+  ["bash -s ./x <<< $'gh issue close 12'", 2, "(r14 rev seg 4fb5da84) bash -s le o script do stdin"],
+  [`bash -c 'grep -c "^$" f.txt'`, 0, "(r14 rev 2) $ seguido de aspa dentro de aspas e texto"],
+  ["gh${IFS}issue${IFS}close${IFS}12", 2, "(r14 rev 2) $IFS no gate de subagente"],
+  ["gh issue close$IFS#12", 2, "(r14 rev seg 16571bcd) $IFS colado em # separa a palavra"],
+  ["bash --rcfile ./rc <<< $'gh issue close 12'", 2, "(r14 rev seg 16571bcd) --rcfile consome o valor"],
+  ["bash /dev/stdin <<< $'gh issue close 12'", 2, "(r14 rev seg 16571bcd) /dev/stdin e o proprio stdin"],
+  ["bash //dev/stdin <<< $'gh issue close 12'", 2, "(r14 rev seg d9edb887) //dev/stdin"],
+  ["bash /dev/./stdin <<< $'gh issue close 12'", 2, "(r14 rev seg d9edb887) /dev/./stdin"],
+  ["bash ../../dev/fd/0 <<< $'gh issue close 12'", 2, "(r14 rev seg d9edb887) ../../dev/fd/0"],
+  ["bash /de?/stdin <<< $'gh issue close 12'", 2, "(r14 rev seg df379adb) glob monta o caminho do stdin"],
+  [`eval "grep 'x$' f"`, 0, "(r14 rev 3) eval com ancora $' citada nao e aspa ANSI-C"],
+  [`eval 'grep "^$" f.txt'`, 0, "(r14 rev 3) eval com ^$\" citado"],
+  ["eval echo hi\\; $'gh' issue close 12", 2, "(r14 rev 3) eval com $' fora de aspas segue ilegivel"],
+  [`eval '$'"'gh' issue comment 5 --body hi"`, 2, "(r14 rev 4) eval com $' montado por palavra mista de aspas"],
+  [`eval '$'"'gh' pr merge 5"`, 2, "(r14 rev 4) eval palavra mista com pr merge"],
+  [`eval 'true;'"$'gh' issue comment 5 --body hi"`, 2, "(r14 rev 4) eval palavra mista com prefixo"],
+  [`eval "true; "'$'"'gh' pr create --title t --body b"`, 2, "(r14 rev 4) eval palavra mista em tres partes"],
+  [`eval \\$\\'gh\\'" issue"" ""commen""t 5 -"-b"ody"' hi'`, 2, "(r14 rev 4) eval com \\$\\' escapado fora de aspas"],
+  [`eval "\\$'gh' "iss"ue co"'mment 5 --body hi'`, 2, "(r14 rev 4) eval com \\$ escapado dentro de aspa dupla"],
+  [`eval 'gh issue close 12'""`, 2, "(r14 rev seg ab00f990) eval com palavra mista sem $"],
+  [`eval 'g'"h issue close 12"`, 2, "(r14 rev seg ab00f990) eval com gh partido entre aspas"],
+  [`eval "gh"' issue comment 5 --body hi'`, 2, "(r14 rev seg ab00f990) eval com comment partido entre aspas"],
+  [`eval 'echo ok; '"gh issue close 12"`, 2, "(r14 rev seg ab00f990) eval com prefixo e gh em aspa dupla"],
+  [`eval -- 'gh issue close 12'`, 2, "(r14 rev seg ab00f990) eval pula o --"],
+  [`eval 'echo "gh issue close 12"'`, 0, "(r14 rev seg ab00f990) eval com gh so citado dentro do echo"],
+  [`eval 'grep "x$"'" f"`, 0, "(r14 rev 4) eval palavra mista com ancora $\" citada"],
+  [`eval "gh"\\ issue\\ comment\\ 5\\ --body\\ hi`, 2, "(r14 rev 5) eval com aspa e contrabarra na mesma palavra"],
+  [`eval g"h"\\ pr\\ create\\ --title\\ t\\ --body\\ b`, 2, "(r14 rev 5) eval g\"h\" com espacos escapados"],
+  [`eval "gh"\\ issue\\ close\\ 12`, 2, "(r14 rev 5) eval \"gh\" com close escapado"],
+  [`bash -c "eval \\"gh issue comment 5 --body hi\\""`, 2, "(r14 rev 5) bash -c com eval e aspas escapadas"],
+  [`bash -c "eval 'g'\\"h issue comment 5 --body hi\\""`, 2, "(r14 rev 5) bash -c com eval de palavra mista"],
+  [`sh -c "eval 'g'\\"h pr create --title t --body b\\""`, 2, "(r14 rev 5) sh -c com eval de palavra mista"],
+  [`bash -c "echo \\"oi\\""`, 0, "(r14 rev 5) bash -c com aspas escapadas sem gh"],
+  [`eval "echo"\\ oi`, 0, "(r14 rev 5) eval com aspa e contrabarra sem gh"],
+  [`'/tmp/x'"'"/bash -c "gh issue close 12"`, 2, "(r14 rev seg 96d90aa4) executavel com aspa simples no valor"],
+  [`'/tmp/x"'/bash -c "gh issue close 12"`, 2, "(r14 rev seg 96d90aa4) executavel com aspa dupla no valor"],
+  [`'/tmp/a"'"'"/bash -c "gh issue close 12"`, 2, "(r14 rev seg 80c4c70a) executavel com as duas aspas no valor"],
+  [`'C:\\x'"'"'\\bash' -c "gh issue close 12"`, 2, "(r14 rev seg 80c4c70a) executavel com aspa e contrabarra no valor"],
+  [`'/tmp/x'"'"/bash -c "echo oi"`, 0, "(r14 rev seg 80c4c70a) executavel com aspa no valor sem gh"],
+  [`'/tmp/$'"'"/bash -c "gh issue close 12"`, 2, "(r14 rev seg a0e4336a) executavel com $ no diretorio e aspa no valor"],
+  ["'/tmp/`'\"'\"/bash -c \"gh issue close 12\"", 2, "(r14 rev seg a0e4336a) executavel com crase no diretorio e aspa no valor"],
+  [`"e"'val' "gh issue close 12"`, 2, "(r14 rev 6) eval em palavra mista sai pelo valor"],
+  [`'/usr/bin/'"ba"sh -c "gh issue comment 5 --body hi"`, 2, "(r14 rev 6) executavel em palavra mista com diretorio"],
+  ['bash -o pipefail ./x.sh <<< "$a"', 0, "(r14 rev seg 16571bcd) -o consome o valor e o script e arquivo"],
   ["pwsh -EncodedCommand ZwBoAA==", 2, "(revisão) pwsh -EncodedCommand (ilegível)"],
   ['cmd /c "gh issue close 12"', 2, "(revisão) cmd /c com gh issue close"],
   [`node --eval="require('child_process').execSync('gh issue close 12')"`, 2, "(revisão 2) node --eval=\"...\" (flag com = e valor citado)"],
@@ -411,6 +496,110 @@ caso("(revisão 4) perl semparen2.pl (system \"...\" sem parêntese) → 2", rod
 caso("(revisão 3) node msg.cjs (gh só em mensagem) → 0", rodarComCwd("node ./msg.cjs", sandboxRev).status, 0);
 caso("(revisão 3) bash crase.sh (crase executa) → 2", rodarComCwd("bash ./crase.sh", sandboxRev).status, 2);
 caso("(revisão) gh co 12 sem agent_id (janela principal) → 0", rodarComCwd("gh co 12", sandboxRev, { subagente: false }).status, 0);
+
+// --- #752: o `>|` é redirecionamento, e a palavra seguinte é o nome do arquivo ---
+console.log("== gate-subagente-sem-gh (#752: >| não é pipeline) ==");
+const d752a = path.join(caixa, "d752a");
+const d752b = path.join(caixa, "d752b");
+fs.mkdirSync(d752a, { recursive: true });
+fs.mkdirSync(d752b, { recursive: true });
+fs.writeFileSync(path.join(d752a, "s.sh"), "gh issue close 12\n");
+caso("(#752) echo a >| cd d752b; bash ./s.sh lê o s.sh do cwd do evento → 2", rodarComCwd(`echo a >| cd '${d752b}'; bash ./s.sh`, d752a).status, 2);
+caso("(#752) cd d752a >| /dev/null; bash ./s.sh lê o s.sh de d752a → 2", rodarComCwd(`cd '${d752a}' >| /dev/null; bash ./s.sh`, d752b).status, 2);
+// Volta 1 do revisor: o `>|` no fim do próprio comando não pode descasar o texto do gate e o da lib.
+caso("(#752) cd d752a && bash ./s.sh >| out.txt lê o s.sh de d752a → 2", rodarComCwd(`cd '${d752a}' && bash ./s.sh >| out.txt`, d752b).status, 2);
+caso("(#752) cd d752a && bash ./s.sh 2>| err.txt lê o s.sh de d752a → 2", rodarComCwd(`cd '${d752a}' && bash ./s.sh 2>| err.txt`, d752b).status, 2);
+const seg752 = require(HOOK).segmentosParaGate;
+caso("(#752) segmentosParaGate: >| não corta no Bash", JSON.stringify(seg752("bash ./s.sh >| out.txt").map((s) => s.trim())), JSON.stringify(["bash ./s.sh >| out.txt"]));
+caso("(#752) segmentosParaGate: \\>| corta (pipeline)", JSON.stringify(seg752("echo a" + String.fromCharCode(92) + ">| gh issue close 12").map((s) => s.trim())), JSON.stringify(["echo a" + String.fromCharCode(92) + ">", "gh issue close 12"]));
+caso("(#752) segmentosParaGate: linha do PowerShell segue cortando", seg752("bash ./s.sh >| out.txt", { powershell: true }).length, 2);
+
+// --- #706: o último segmento não pode colar o último caractere do delimitador ---
+console.log("== gate-subagente-sem-gh (#706: delimitador do heredoc) ==");
+const { segmentosParaGate } = require(HOOK);
+const prNovo = " gh pr create --title t --body-file novo.md";
+for (const delimitador of ["EOF", "FIM", "EOF2"]) {
+  const cmd706 = `cat > novo.md <<'${delimitador}' && gh pr create --title t --body-file novo.md\nx termo\n${delimitador}`;
+  const seg706 = segmentosParaGate(cmd706);
+  caso(`(#706) segmentosParaGate não cola o último caractere do delimitador (${delimitador}) — último segmento`, seg706[seg706.length - 1], prNovo);
+}
+caso(
+  "(#706) segmentosParaGate não cola o último caractere do delimitador — gh pr create depois de heredoc com EOF fica em segmento próprio",
+  JSON.stringify(segmentosParaGate("cat <<EOF\nx\nEOF\ngh pr create --title t --body-file a.md")),
+  JSON.stringify(["cat <<EOF", "gh pr create --title t --body-file a.md"]),
+);
+
+// --- #789: o mapa de cwd le o corpo do heredoc como dado ---
+console.log("== gate-subagente-sem-gh (#789: heredoc antes de bash run.sh) ==");
+const r789 = path.join(caixa, "r789");
+const d789 = path.join(caixa, "d789");
+const d789ok = path.join(caixa, "d789ok");
+const o789 = path.join(caixa, "o789");
+for (const d of [r789, d789, d789ok, o789]) fs.mkdirSync(d, { recursive: true });
+fs.writeFileSync(path.join(d789, "run.sh"), "gh issue comment 1 --body x\n");
+fs.writeFileSync(path.join(d789ok, "run.sh"), "echo ok\n");
+const cmd789 = (corpo, dir) => "cd '" + r789 + "' && python - <<'PY'\n" + corpo + "\nPY\ncd '" + dir + "' && bash run.sh";
+caso("789 corpo # don't antes de bash run.sh em outra pasta barra", rodarComCwd(cmd789("# don't", d789), o789).status, 2);
+// O `'` solto (fora de aspas duplas) e o que desalinhava o mapa de cwd na base.
+caso("789 corpo print(it's) antes de bash run.sh em outra pasta barra", rodarComCwd(cmd789("print(it's)", d789), o789).status, 2);
+caso("789 controle corpo p = 1 barra", rodarComCwd(cmd789("p = 1", d789), o789).status, 2);
+caso("789 legitimo: run.sh sem gh passa", rodarComCwd(cmd789("# don't", d789ok), o789).status, 0);
+
+// D17 (revisao 5): o segmentador partia em `{`/`}` e `${G} issue close 7` virava `$`, `G` e o
+// resto, sem o `gh` na frente da familia. `$G` sempre barrou; `${G}` passava na base e no HEAD.
+caso("D17 ${G} issue close 7 no topo barra", rodar("${G} issue close 7").status, 2);
+caso("D17 cat > t.sh com ${G} issue close 7 e bash t.sh barra", rodar("cat > t.sh <<'EOF'\n${G} issue close 7\nEOF\nbash t.sh").status, 2);
+// Controles: `${G}` fora da sequencia `gh <familia> <verbo>` passa, como `$G` passa.
+caso("D17 echo ${G} > nota.txt passa", rodar("echo ${G} > nota.txt").status, 0);
+caso("D17 x=${G:-gh}; echo ok passa", rodar("x=${G:-gh}; echo ok").status, 0);
+// Revisao de seguranca do commit 5c964878: so `${NOME}` simples fica inteiro. O que roda dentro
+// das chaves (substituicao, funsub do bash 5.3) segue virando segmento, como na base.
+caso("D17 echo ${x:-$(gh issue close 7)} barra", rodar("echo ${x:-$(gh issue close 7)}").status, 2);
+caso("D17 echo ${ gh issue close 7; } barra", rodar("echo ${ gh issue close 7; }").status, 2);
+// Revisao 6: com `${NOME}` inteiro no token, `${x}gh` deixou de ser lido como `gh` (na base o
+// segmentador partia nas chaves e barrava). A variavel pode valer vazio: sai da comparacao.
+for (const t of ["${x}gh", "${x}${y}gh", "${x}'gh'", "${x}GH", "${x}gh.exe", "x=1 ${x}gh", "env ${x}gh", "time ${x}gh", "nohup ${x}gh", "$x${y}gh"]) {
+  caso("revisao 6: " + t + " issue close 7 barra", rodar(t + " issue close 7").status, 2);
+}
+caso("revisao 6: bash <<EOF com ${x}gh issue close 7 barra", rodar("bash <<'EOF'\n${x}gh issue close 7\nEOF").status, 2);
+caso("revisao 6 controle: ${x}ghx issue close 7 passa", rodar("${x}ghx issue close 7").status, 0);
+
+// Revisao 7: a mesma classe voltou tres revisoes seguidas (`${G}`, `${x}gh`, `$'g'h`), uma grafia
+// por vez. Os casos agora saem da classe: toda grafia que o bash le como `gh` (com `x`, `y` e
+// `1` vazios), atras de cada wrapper, no topo, em corpo `bash <<'EOF'` e em `cat > t.sh`
+// executado. Contrabarra por fromCharCode (memoria contrabarra-some-em-heredoc-de-teste).
+{
+  const B = String.fromCharCode(92);
+  const GRAFIAS_GH = ["gh", "g" + B + "h", B + "gh", "'gh'", '"gh"', "g''h", 'g""h', "$'" + B + "x67h'", "$'" + B + "147h'",
+    "$'g'h", '$"g"h', "${x}gh", "${x}$'g'h", "${x}g" + B + "h", "$x${y}gh", "${x:-}gh", "$1gh", "$@gh", "/usr/bin/gh",
+    "${x}/usr/bin/gh", "gh.exe", "${x}$'" + B + "x67'h", "${x:-g}h", "${G:-gh}", "${x-gh}", "${x}$y'gh'", '${x}$y"gh"', "${x:-${y}}gh", '"${a:-${b:-g}}h"'];
+  const WRAPPERS = ["", "env ", "sudo ", "nice -n 5 ", "timeout 5 ", "command "];
+  const CONTEXTOS = [
+    ["topo", (c) => c + " issue close 7"],
+    ["bash <<EOF", (c) => "bash <<'EOF'\n" + c + " issue close 7\nEOF"],
+    ["cat > t.sh + sh t.sh", (c) => "cat > t.sh <<'EOF'\n" + c + " pr merge 3\nEOF\nsh t.sh"],
+  ];
+  let falhasClasse = 0;
+  for (const [nomeCtx, monta] of CONTEXTOS) {
+    for (const w of WRAPPERS) {
+      for (const g of GRAFIAS_GH) {
+        const st = rodar(monta(w + g)).status;
+        if (st !== 2) { falhasClasse++; caso("revisao 7 classe: " + nomeCtx + " / " + JSON.stringify(w + g) + " barra", st, 2); }
+      }
+    }
+  }
+  // Revisao 10: aspas duplas entregam o token inteiro; so a varredura repetida de chaves desfaz
+  // o aninhamento, e acima de 16 niveis ela falha fechada.
+  for (const n of [2, 15, 17, 40]) {
+    const t = '"' + "${a:-".repeat(n) + "g" + "}".repeat(n) + 'h" issue close 7';
+    caso("revisao 10: " + n + " niveis de ${a:- entre aspas barra", rodar(t).status, 2);
+  }
+  caso("revisao 7 classe: " + GRAFIAS_GH.length * WRAPPERS.length * CONTEXTOS.length + " combinacoes de grafia x wrapper x contexto barram", falhasClasse, 0);
+  // Controles: o que nao vira `gh` segue passando.
+  for (const t of ["${x}ghost issue close 7", "npm run ${x}gh", "ls ${HOME}/gh", "echo $HOME/ghx issue close 7"]) {
+    caso("revisao 7 controle: " + t + " passa", rodar(t).status, 0);
+  }
+}
 
 console.log("-----------------------------------------");
 console.log(`ok: ${ok}   falhou: ${falhou}`);

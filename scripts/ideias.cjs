@@ -19,6 +19,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
 const { spawnSync } = require("child_process");
 const { caminhoExecutavel } = require(path.join(__dirname, "..", "hooks", "lib", "resolver-executavel.cjs"));
 const { gravarBackup } = require("./lib/backup-rotativo.cjs");
@@ -106,6 +107,7 @@ const RE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 // 2026-08-23). Ver hooks/lib/trava-jsonl.cjs para o porque de cada um.
 const TravaJsonl = require("../hooks/lib/trava-jsonl.cjs");
 const { Erro, comTrava: comTravaComum, lerVivo: lerVivoComum, parseLinhas: parseLinhasComum, indicePorId: indicePorIdComum } = TravaJsonl;
+const { caminhoDoArquivo, lerComArquivo } = TravaJsonl;
 
 // --------------------------------------------------------------------------
 // vocabulario de projeto — slug fechado, caminho FORA do dado
@@ -228,7 +230,18 @@ function parseLinhas(linhas) {
 }
 
 function indicePorId(linhas, alvoId) {
-  return indicePorIdComum(linhas, alvoId, ALVO);
+  try {
+    return indicePorIdComum(linhas, alvoId, ALVO);
+  } catch (e) {
+    if (!(e instanceof Erro) || !e.message.endsWith("nao existe no arquivo")) throw e;
+    // D4: id ausente do vivo — so entao se olha o arquivo, uma vez, e so para recusar.
+    const arquivo = lerVivoComum(caminhoDoArquivo(ALVO), { exigeExistir: false });
+    const arquivado = parseLinhasComum(arquivo, caminhoDoArquivo(ALVO)).some((o) => o && o.id === alvoId);
+    if (arquivado) {
+      throw new Erro(`id '${alvoId}' está no ideias-arquivo.jsonl (status final, arquivado) — não se edita`);
+    }
+    throw e;
+  }
 }
 
 function serializar(obj) {
@@ -372,8 +385,12 @@ function cmdPlantar(_args) {
   validarEntrada(novo);
   comTrava(() => {
     const antes = lerVivo();
+    const arquivo = lerComArquivo(ALVO).arquivo;
     if (parseLinhas(antes).some((o) => o.id === novo.id)) {
       throw new Erro(`ja existe ideia com id '${novo.id}' — escolha outro`);
+    }
+    if (parseLinhas(arquivo).some((o) => o.id === novo.id)) {
+      throw new Erro(`ja existe ideia com id '${novo.id}' no ideias-arquivo.jsonl — escolha outro`);
     }
     novo.status = "plantada";
     novo.plantada_em = hoje();
@@ -382,6 +399,41 @@ function cmdPlantar(_args) {
     console.log(`plantando '${novo.id}'`);
     gravar(antes, depois, new Set([antes.length]), "plantar");
   });
+}
+
+// #796: observacao colhida diz para onde o conserto foi. "Ja coberta pelo texto" nao
+// e destino: se o texto ja existia quando o erro aconteceu, ele nao bastou. A familia
+// "fato que o ambiente responde" foi colhida assim e voltou 9 vezes em 8 semanas.
+const DESTINOS_OBSERVACAO = ["mecanismo", "texto", "memoria", "avulsa", "pendente"];
+const DESTINOS_COM_ONDE = ["mecanismo", "texto", "memoria"];
+
+// O campo projeto as vezes vem como "nome (caminho)".
+function nomeDoProjeto(projeto) {
+  return String(projeto || "").split(" (")[0].trim().toLowerCase();
+}
+
+function conferirDestino(entrada, obj) {
+  const destino = entrada.destino;
+  if (!DESTINOS_OBSERVACAO.includes(destino)) {
+    throw new Erro(`observacao colhida exige destino: ${DESTINOS_OBSERVACAO.join(", ")} (veio '${destino === undefined ? "" : destino}') — "ja coberta" nao e destino: se o texto ja existia quando o erro aconteceu, ele nao bastou (#796)`);
+  }
+  const onde = typeof entrada.onde === "string" ? entrada.onde.trim() : "";
+  if (DESTINOS_COM_ONDE.includes(destino) && !onde) {
+    throw new Erro(`destino '${destino}' exige onde: o arquivo, o PR ou o caminho da memoria em que o conserto mora`);
+  }
+  if (destino !== "memoria") return;
+  // Memoria de outro projeto so carrega quando o cwd e aquele projeto (#796, item 2):
+  // o projeto sai do caminho, nao de um nome declarado. Limite conhecido: a pasta do
+  // Claude Code troca \ e - pelo mesmo -, entao um projeto cujo nome so termina igual
+  // (nao-meu-projeto) passa por meu-projeto. Pelo nome da pasta nao da para separar.
+  const c = onde.replace(/\\/g, "/").toLowerCase();
+  const doUsuario = path.join(os.homedir(), ".claude", "CLAUDE.md").replace(/\\/g, "/").toLowerCase();
+  if (c === "~/.claude/claude.md" || c === doUsuario) return;
+  const m = c.match(/\/\.claude\/projects\/([^/]+)\/memory\//);
+  const esperado = nomeDoProjeto(obj.projeto);
+  if (!m || !esperado || !m[1].toLowerCase().endsWith("-" + esperado)) {
+    throw new Erro(`destino 'memoria' exige a memoria do projeto da observacao ('${esperado}') ou o CLAUDE.md de usuario; veio '${m ? m[1] : onde}' — memoria de outro projeto so carrega la (#796)`);
+  }
 }
 
 function cmdColher(args) {
@@ -397,6 +449,17 @@ function cmdColher(args) {
     if (obj.status === "colhida") {
       throw new Erro(`'${args.id}' ja esta colhida em ${obj.colhida_em}`);
     }
+    // Campo só conta preenchido com texto não vazio, ou lista com pelo menos um texto não vazio (evidencia).
+    const preenchido = (v) => (typeof v === "string" && v.trim() !== "") ||
+      (Array.isArray(v) && v.some((x) => typeof x === "string" && x.trim() !== ""));
+    const faltam = ["cue", "evidencia", "confianca"].filter((k) => !preenchido(k in entrada ? entrada[k] : obj[k]));
+    if (obj.tipo === "observacao" && faltam.length > 0) {
+      throw new Erro(`observacao colhida exige ${faltam.join(", ")} — cue = formato da situacao, evidencia = ocorrencias datadas, confianca = alta|media|baixa (regra 13)`);
+    }
+    if (obj.tipo === "observacao" && !["alta", "media", "baixa"].includes(entrada.confianca || obj.confianca)) {
+      throw new Erro(`confianca invalida: '${entrada.confianca || obj.confianca}' — use alta, media ou baixa`);
+    }
+    if (obj.tipo === "observacao") conferirDestino(entrada, obj);
     for (const [k, v] of Object.entries(entrada)) {
       if (k !== "resultado") obj[k] = v;
     }
@@ -750,7 +813,8 @@ function cmdProjetos(args) {
     // um slug em uso deixa o dado orfao sem ninguem notar.
     let emUso = [];
     try {
-      emUso = parseLinhas(lerVivo())
+      const { vivo, arquivo } = lerComArquivo(ALVO);
+      emUso = parseLinhas(vivo.concat(arquivo))
         .filter((o) => o.projeto === args.remover)
         .map((o) => o.id);
     } catch {
@@ -888,12 +952,94 @@ function cmdNormalizarProjetos(args) {
   });
 }
 
+function cmdArquivar(_args) {
+  comTrava(() => {
+    const antes = lerVivo();
+    const arq = caminhoDoArquivo(ALVO);
+    const arquivoAntes = lerComArquivo(ALVO).arquivo;
+    const objs = parseLinhas(antes);
+    // parseLinhas tolera e descarta a ultima linha invalida: sem esta conferencia o
+    // indice de cada linha deslocaria. Recusa antes de gravar qualquer coisa.
+    if (objs.length !== antes.length) {
+      throw new Erro(`ultima linha de ${ALVO_NOME} nao e JSON valido — conserte antes de arquivar`);
+    }
+    // Linha final que já está no arquivo: se igual byte a byte, não anexa de novo mas
+    // sai do vivo; se o mesmo id tiver outro conteúdo, recusa antes de qualquer escrita.
+    const objsArquivo = parseLinhas(arquivoAntes);
+    if (objsArquivo.length !== arquivoAntes.length) {
+      throw new Erro(`ultima linha de ${caminhoDoArquivo(ALVO)} nao e JSON valido — conserte antes de arquivar`);
+    }
+    const noArquivo = new Map(objsArquivo.map((o, i) => [o.id, arquivoAntes[i]]));
+    const movidas = [];
+    const jaArquivadas = [];
+    const abertasLinhas = [];
+    antes.forEach((linha, i) => {
+      if (!FECHADOS.has(objs[i].status)) {
+        abertasLinhas.push(linha);
+        return;
+      }
+      if (noArquivo.has(objs[i].id)) {
+        if (noArquivo.get(objs[i].id) !== linha) {
+          throw new Erro(`id '${objs[i].id}' já está no ideias-arquivo.jsonl com conteúdo diferente — confira à mão`);
+        }
+        jaArquivadas.push(linha);
+      } else {
+        movidas.push(linha);
+      }
+    });
+    if (movidas.length === 0 && jaArquivadas.length === 0) {
+      console.log("arquivar: nada a mover");
+      return;
+    }
+
+    const arquivoExistia = fs.existsSync(arq);
+    const copia = path.join(DIR_BACKUP, `ideias-arquivo-${carimboAgora()}.jsonl`);
+    const novoArquivo = arquivoAntes.concat(movidas);
+    fs.mkdirSync(DIR_BACKUP, { recursive: true });
+    if (arquivoExistia) fs.copyFileSync(arq, copia);
+    const restaurarArquivo = () => {
+      if (arquivoExistia) fs.copyFileSync(copia, arq);
+      else if (fs.existsSync(arq)) fs.unlinkSync(arq);
+    };
+
+    try {
+      const tmp = `${arq}.tmp`;
+      fs.writeFileSync(tmp, novoArquivo.join("\n") + "\n", "utf8");
+      fs.renameSync(tmp, arq);
+
+      // releitura do disco: contagem = antiga + movidas, e cada linha igual, byte a byte
+      const relidas = lerComArquivo(ALVO).arquivo;
+      const problemas = [];
+      if (relidas.length !== novoArquivo.length) {
+        problemas.push(`contagem no disco ${relidas.length} != esperada ${novoArquivo.length}`);
+      }
+      novoArquivo.forEach((linha, i) => {
+        if (relidas[i] !== linha) problemas.push(`linha ${i + 1} do arquivo diferente da esperada`);
+      });
+      if (problemas.length) {
+        throw new Erro(`arquivar REVERTIDO no arquivo — ${problemas.join("; ")}`);
+      }
+
+      console.log(`  movidas: ${movidas.length + jaArquivadas.length}`);
+      console.log(`  vivo: ${antes.length} -> ${abertasLinhas.length}`);
+      console.log(`  arquivo: ${arquivoAntes.length} -> ${novoArquivo.length}`);
+      gravar(antes, abertasLinhas, new Set(antes.map((_, i) => i)), "arquivar");
+    } catch (e) {
+      restaurarArquivo();
+      throw e;
+    }
+  });
+}
+
 function cmdListar(args) {
   const objs = parseLinhas(lerVivo());
   const hjStr = hoje();
   const hjTs = parseISODate(hjStr);
   const alvoStatus = args.status;
-  let itens = objs.filter((o) => alvoStatus === "todos" || o.status === alvoStatus);
+  // Status final pede o arquivo tambem: colhida e unificada moram la depois do arquivar.
+  const incluiArquivo = alvoStatus === "todos" || FECHADOS.has(alvoStatus);
+  const origem = incluiArquivo ? objs.concat(parseLinhas(lerComArquivo(ALVO).arquivo)) : objs;
+  let itens = origem.filter((o) => alvoStatus === "todos" || o.status === alvoStatus);
   if (args.tipo !== "todos") {
     itens = itens.filter((o) => (o.tipo || "ideia") === args.tipo);
   }
@@ -1096,6 +1242,7 @@ const SUBCOMANDOS = {
     fn: cmdDescartar,
   },
   conferir: { options: {}, fn: cmdConferir },
+  arquivar: { options: {}, fn: cmdArquivar },
   projetos: {
     options: {
       registrar: { required: false },

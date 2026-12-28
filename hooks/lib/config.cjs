@@ -68,6 +68,12 @@ const CHAVES = {
     descricao: 'barra `gh issue close` direto, palavras-chave falsas em português, e `gh pr create/edit/merge`, `gh issue create/comment` sem evidência/com falsa chave',
     entrevista: null,
   },
+  'gate-issue-no-pr': {
+    tipo: 'boolean',
+    padrao: true,
+    descricao: 'barra `gh issue create` cujo corpo cita código que a branch em curso já muda (o erro se corrige na branch, sem Issue)',
+    entrevista: null,
+  },
   'gate-merge-auto': {
     tipo: 'boolean',
     padrao: true,
@@ -84,6 +90,12 @@ const CHAVES = {
     tipo: 'boolean',
     padrao: true,
     descricao: 'barra turno que promete despacho ou espera de máquina sem concretizar',
+    entrevista: null,
+  },
+  'aviso-termo-recusado': {
+    tipo: 'boolean',
+    padrao: true,
+    descricao: 'avisa o modelo, uma vez por turno, quando o texto reaparece com termo que o Luís já recusou (hooks/termos-recusados.json)',
     entrevista: null,
   },
   'gate-pergunta-memoria': {
@@ -322,8 +334,8 @@ const CHAVES = {
   },
   idioma: {
     tipo: 'texto',
-    padrao: null,
-    descricao: 'idioma preferido para respostas na compactação (ex.: "português do Brasil")',
+    padrao: 'português do Brasil', // S2 (revisao-bimestral-dez, D8)
+    descricao: 'idioma preferido para respostas na compactação (padrão: "português do Brasil")',
     entrevista: { grupo: 'idioma', detectar: {} },
   },
   pastas: {
@@ -344,6 +356,19 @@ const CHAVES = {
     descricao: 'tokens de contexto a partir dos quais o `exigir` avisa na fronteira de estágio; 0 desliga',
     entrevista: null,
   },
+  'orquestrador-chamadas': {
+    tipo: 'tokens',
+    padrao: 10,
+    descricao: 'chamadas seguidas ao modelo sem despachar agente, acima das quais a janela principal é avisada (é contagem de chamadas, não de tokens; o tipo só exige inteiro maior ou igual a 0); 0 desliga o aviso e a trava',
+    entrevista: null,
+  },
+  'orquestrador-contexto-tokens': {
+    tipo: 'tokens',
+    padrao: 120000,
+    descricao: 'tokens de contexto a partir dos quais o aviso de chamadas seguidas sem despachar vale; 0 desliga o aviso e a trava',
+    entrevista: null,
+  },
+  'orquestrador-trava': { tipo: 'boolean', padrao: true, descricao: 'recusa uma vez o comando de terminal da janela principal que passou das chamadas seguidas sem despachar agente; desligada, sobra só o aviso', entrevista: null },
   // CODEX COMO RUNTIME — chaves de modelo que mapeiam model: do agente para -m do Codex
   'codex-modelo-haiku': {
     tipo: 'modelo',

@@ -59,18 +59,17 @@
  * O arquivo `.rainforest-gate-off` deixou de ser lido (#417).
  */
 
-const { execFileSync } = require("node:child_process");
 const os = require("node:os");
 const fs = require("node:fs");
 const path = require("node:path");
-const { caminhoExecutavel } = require(path.join(__dirname, "lib", "resolver-executavel.cjs"));
+const { gitDeHook } = require(path.join(__dirname, "lib", "resolver-executavel.cjs"));
 const { caminhoReal, acharGitAcima } = require(path.join(__dirname, "lib", "caminho-real.cjs"));
-const { cwdPorSegmento, resolverMovedor, toplevelConfinado, extrairUltimoDirGit, segmentosComAspas, SEPARADORES } = require(path.join(__dirname, "lib", "cwd-efetivo.cjs"));
+const { cwdPorSegmento, resolverMovedor, isoladorDeTrechos, toplevelConfinado, extrairUltimoDirGit, segmentosComAspas, SEPARADORES } = require(path.join(__dirname, "lib", "cwd-efetivo.cjs"));
 const CLIS_QUE_ESCREVEM = require(path.join(__dirname, "lib", "clis-que-escrevem.cjs"));
 // #530 (D4, D6): a palavra de comando como o bash a le, e o corpo de cada
 // substituicao de comando (crase e `$(...)`), para o gate conferir o que roda la dentro.
 const { normalizarComando, corposDeSubstituicao, expandirChaves } = require(path.join(__dirname, "lib", "palavra-bash.cjs"));
-const { mascararCorposDeHeredoc } = require(path.join(__dirname, "lib", "heredoc.cjs"));
+const { mascararCorposDeHeredoc, tetoDoAnalisado, mensagemDoTeto } = require(path.join(__dirname, "lib", "heredoc.cjs"));
 const {
   tokensComAspas, ehComando, WRAPPERS_QUE_REPASSAM, posicaoDeComando, textoAPartir, desempacotarWrapperDeString,
 } = require(path.join(__dirname, "lib", "tokens-comando.cjs"));
@@ -348,13 +347,8 @@ function moveOHeadDe(s, cwd, existe) {
 }
 
 function git(dir, args) {
-  try {
-    return execFileSync(caminhoExecutavel("git"), ["-C", dir, ...args], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch {
-    return null;
-  }
+  const saida = gitDeHook(dir, args);
+  return saida === null ? null : saida.trim();
 }
 
 function resolverGit(dir, p) {
@@ -597,10 +591,15 @@ function alvosBash(comando, cwdInicial, casa = (seg, _cwd, ferr) => {
   // e, ate a rodada 6, `SEPARADORES` nem reconhecia `&` simples como
   // separador (K1 do auditor, lote 3, 2026-09-03).
   const segmentos = segmentosComAspas(comando, ehPowerShell);
-  const estado = { atual: cwdInicial, incerto: false, pilhaPushd: [] };
+  const estado = { atual: cwdInicial, incerto: segmentos.incerto === true, pilhaPushd: [] };
   const alvos = [];
+  // #746 (D1): `cd` em pipeline ou em lista de segundo plano nao move o shell.
+  const isoGit = isoladorDeTrechos(segmentos, estado, ehPowerShell);
 
-  for (const seg of segmentos) {
+  for (let k = 0; k < segmentos.length; k++) {
+    const seg = segmentos[k];
+    isoGit.antes(k);
+    try {
     const mov = resolverMovedor(seg, estado, ehPowerShell);
     if (mov.soMovedor) continue; // cd/pushd/popd: o segmento INTEIRO e o movedor
 
@@ -636,6 +635,9 @@ function alvosBash(comando, cwdInicial, casa = (seg, _cwd, ferr) => {
     // de worktree — mesmo espirito do ramo de CLI (H2, rodada 5).
     alvos.push({ dir: mov.cwd, verbo, incerto: mov.incerto || aninhado });
     if (mov.incerto) alvos.push({ dir: cwdInicial, verbo, incerto: true });
+    } finally {
+      isoGit.depois(k);
+    }
   }
   return alvos;
 }
@@ -1222,7 +1224,7 @@ function alvosBashEscrita(comando, cwdInicial, ehPowerShell = false, profundidad
   let continuacaoIncerta = false;
   if (ehPowerShell) ({ texto: comando, incerto: continuacaoIncerta } = juntaContinuacoesPS(comando));
   const segmentos = segmentosComAspas(comando, ehPowerShell);
-  const estado = { atual: cwdInicial, incerto: false, pilhaPushd: [], estouro: false };
+  const estado = { atual: cwdInicial, incerto: segmentos.incerto === true, pilhaPushd: [], estouro: false };
   const alvos = [];
   // Todo cwd que a linha visita: a chamada .NET (D3) nao sabe em qual segmento
   // esta, entao um alvo relativo vale para cada um deles (conservador).
@@ -1260,7 +1262,12 @@ function alvosBashEscrita(comando, cwdInicial, ehPowerShell = false, profundidad
   if (ehPowerShell && temBloco) alvos.push({ dir: cwdInicial, tipo: "cmdlet", incerto: true });
   if (continuacaoIncerta) alvos.push({ dir: cwdInicial, tipo: "cmdlet", incerto: true });
 
-  for (const seg of segmentos) {
+  // #746 (D1): `cd` em pipeline ou em lista de segundo plano nao move o shell.
+  const isoEscrita = isoladorDeTrechos(segmentos, estado, ehPowerShell);
+  for (let k = 0; k < segmentos.length; k++) {
+    const seg = segmentos[k];
+    isoEscrita.antes(k);
+    try {
     const mov = resolverMovedor(seg, estado, ehPowerShell);
     visitados.add(mov.cwd);
     if (mov.soMovedor) continue; // cd/pushd/popd: o segmento INTEIRO e o movedor
@@ -1352,6 +1359,9 @@ function alvosBashEscrita(comando, cwdInicial, ehPowerShell = false, profundidad
         if (pos.length >= 2) empurra(base, pos[pos.length - 1].v, tipo);
         break;
       }
+    }
+    } finally {
+      isoEscrita.depois(k);
     }
   }
 
@@ -2203,6 +2213,14 @@ function main() {
     if (alvo) { alvos = [{ dir: alvo, incerto: false }]; motivo = `Escrita (${nome}) em ${alvo}`; }
   } else if ((nome === "Bash" || nome === "PowerShell") && typeof entrada.command === "string") {
     const ehPS = nome === "PowerShell";
+    if (!ehPS) {
+      // D14: corpo de heredoc analisado acima do teto barra antes de qualquer segmentacao.
+      const tetoHeredoc = tetoDoAnalisado(entrada.command);
+      if (tetoHeredoc.excede) {
+        process.stderr.write("BLOQUEADO pelo gate de worktree do rainforest-mind.\n\n" + mensagemDoTeto(tetoHeredoc));
+        process.exit(2);
+      }
+    }
     // #530 (D5): expansao de chaves que estoura o teto nao e conferida em nenhum
     // segmento. Barrar antes de qualquer outra conta, com o motivo no stderr.
     if (cwdPorSegmento(entrada.command, cwd, ehPS).some((s) => s.estouro)) {
@@ -2241,9 +2259,13 @@ function main() {
         // worktree, e o gate liberava lendo o lugar errado. Mais de uma CLI
         // na mesma linha, cada uma com o seu proprio cwd — bloqueia na
         // PRIMEIRA que estiver fora de worktree (bloqueia() sai o processo).
-        const achadas = procuraCLI(entrada.command, CLIS_QUE_ESCREVEM, nome);
+        // #789 (D8): a busca da CLI e o mapa de cwd leem o MESMO texto, com o corpo de
+        // heredoc que e dado mascarado (#737). O casamento e por indice de segmento,
+        // entao nao ha reserva crua: um indice de um texto nao vale no outro.
+        const textoDoMapa = ehPS ? entrada.command : mascaraHeredocsBash(entrada.command);
+        const achadas = procuraCLI(textoDoMapa, CLIS_QUE_ESCREVEM, nome);
         if (achadas.length) {
-          const porSegmento = cwdPorSegmento(entrada.command, cwd, ehPS);
+          const porSegmento = cwdPorSegmento(textoDoMapa, cwd, ehPS);
           for (const achado of achadas) {
             const doSegmento = porSegmento[achado.indiceSegmento] || { cwd, incerto: true };
             const incerto = achado.incerto || doSegmento.incerto;
@@ -2309,4 +2331,5 @@ function main() {
   process.exit(0);
 }
 
-main();
+// #736 (D4): a leitura nova e a antiga do segmentador; barra se qualquer uma barrar.
+require("./lib/duas-leituras.cjs").rodarComDuasLeituras(main);

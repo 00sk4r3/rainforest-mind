@@ -1,6 +1,7 @@
 ---
 name: brainstorm
 description: Use quando um trabalho novo entra no fluxo do rainforest-mind e ainda não tem design aprovado — primeiro estágio, antes de qualquer plano ou código.
+argument-hint: '[o assunto a decidir — vazio usa o que está na mesa]'
 ---
 
 # Brainstorm
@@ -30,6 +31,8 @@ fecha a rodada sem ele reescrever o que você já escreveu.
 E então **pare e espere**. Cada rodada de respostas remodela a árvore:
 decisão fechada empurra a fronteira para fora — recalcule e faça a rodada
 seguinte. Você nunca responde as próprias perguntas.
+
+Antes de montar a rodada seguinte, releia a **resposta literal** da anterior. Decisão que ela fecha não volta como `Q`. Resposta ambígua se resolve confirmando a leitura em uma linha ("entendi: uma conta de aplicação por projeto, certo?"), nunca com `Q` nova sobre o mesmo ponto (obs-repergunta-decisao-ja-dada-brainstorm, 2026-11-13).
 
 **Exceção: delegação explícita prévia.** Se ele disse, antes das perguntas, que
 pode seguir como recomendado, a rodada vira design escrito: as respostas
@@ -88,8 +91,9 @@ estado.
 `node scripts/varrer.cjs --slug <slug> <termo>...` com os termos do tema (módulo,
 tabelas, nome da rotina). Ele consulta Issues e PRs em qualquer estado, branches
 remotas, `git log --all --grep` e o `ideias.jsonl`, e grava
-`docs/rainforest/varredura/<slug>.txt` com cada comando e a saída. Leia na íntegra
-o que casar. O `ao_colher` das ideias casadas entra na árvore de decisão como
+`docs/rainforest/varredura/<slug>.txt` com cada comando e a saída. As ideias que
+casam saem **só no terminal**, e o arquivo leva a contagem. Leia na íntegra o que
+casar. O `ao_colher` das ideias casadas entra na árvore de decisão como
 pergunta; o que for defeito técnico entra como risco, com a fonte. Fica antes da
 primeira rodada porque um design já reimplementou uma Issue inteira depois de
 varrer só a `main` (`varri-so-a-main-e-duplique-feature`), e uma sessão apresentou
@@ -118,6 +122,7 @@ leia o bloco:
 - `mcp: <tool> quem=agente`: você **não** consulta; a consulta fica com o agente declarado, e o brainstorm segue sem o resultado. Esse item não entra na evidência do estágio: o `marcar` não a cobra de você, mesmo se obrigatório.
 - `skill: <plugin>:<skill>`: carregue quando o tema tocar nela (D1: o conhecimento mora lá, o mapa só aponta).
 - `aviso: ...`: item indisponível, vale o papel padrão; anuncie em uma linha (regra 14, D5).
+- `conducao: rainforest`: o design sai no formato do time — `skills/executar/references/repo-conduzido.md`.
 
 Ao fechar o design, o `--json` do `marcar` leva as tools que consultou:
 `"territorio":{"mcp":[{"tool":"<tool>"}]}` (D9).
@@ -126,13 +131,13 @@ Ao fechar o design, o `--json` do `marcar` leva as tools que consultou:
 
 Pergunta da fronteira que o ambiente responde — o que tem no arquivo, a
 versão instalada, o que o log diz — não sobe para o usuário: vira busca sua,
-despachada pela regra 10 quando o custo justificar. Busca rodando não trava a
-rodada inteira: só as perguntas a jusante dela esperam, o resto vai na mesma
-rodada.
+despachada pela regra 10 quando o custo justificar. A rodada só sobe depois
+que as buscas em curso voltaram: a resposta delas costuma mudar a pergunta.
 
 ## Fim: fronteira vazia
 
-Acaba quando não sobra ramo — **nada suposto em silêncio**. Aí escreve o
+Acaba quando não sobra ramo — **nada suposto em silêncio** e todo
+fato conferido. Lista de "não verificado" não fecha o estágio. Aí escreve o
 design doc e grava o estado. **Não executa**: vira trabalho só depois de ele
 confirmar que chegaram ao mesmo lugar.
 
@@ -227,3 +232,29 @@ e `--ligar conselho-gemini` (requerem CLIs autenticados nesta máquina).
 Estágio 1 do fluxo rainforest-mind. Método adaptado de `grilling`/`grill-me`
 (mattpocock/skills, MIT). Chamado por `/brainstorm` — era `/grill` até
 2026-08-11.
+
+## Ao ser chamada por /rainforest-mind:brainstorm
+
+Conduza o estágio **brainstorm** do fluxo sobre o argumento recebido — ou, se vazio,
+sobre o plano/decisão que já está na mesa nesta conversa.
+
+Siga o método desta skill: registrar o trabalho no
+estado antes da primeira rodada, mapear o assunto como árvore de decisão,
+perguntar só a fronteira, uma rodada numerada de cada vez com a resposta
+recomendada em cada pergunta — e **parar e esperar**.
+
+Você nunca responde as próprias perguntas. Entrevista que responde pelo usuário
+deixou de ser entrevista e virou monólogo com pontos de interrogação.
+
+Descobrir **fato** é seu trabalho, nunca dele (regra 16): pergunta que o
+ambiente responde vira busca sua, despachada pela regra 10. O que sobe para ele
+é **decisão**.
+
+Acaba quando a fronteira esvazia, com o design escrito no
+caminho que `node scripts/pastas-docs.cjs caminho --tipo design --slug <slug>` devolve, e o estágio marcado — e aí **para**. Só vira
+trabalho depois de ele confirmar que chegaram ao mesmo lugar.
+
+---
+
+Mecânica de `grilling` e `grill-me` (mattpocock/skills, MIT): árvore de
+decisão, fronteira por rodadas, e a partição fato/decisão.

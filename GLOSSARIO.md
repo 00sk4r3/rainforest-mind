@@ -19,7 +19,7 @@ Onde mora: `scripts/ideias.cjs`, que grava em ideias.jsonl dentro da pasta de da
 Cenário: plantar sem dizer quando voltar é recusado: `echo '{"id":"teste","titulo":"t"}' | node scripts/ideias.cjs plantar` sai 1 com `erro: campo(s) obrigatorio(s) faltando ou vazio(s): descricao, contexto, projeto, gancho`, porque o `gancho` é o que traz a ideia de volta.
 
 ## colher
-Definição: dar uma ideia plantada como entregue, com o resultado do que de fato foi feito. Uma ideia colhida sai da lista das plantadas.
+Definição: dar uma ideia plantada como entregue, com o resultado do que de fato foi feito. Uma ideia colhida sai da lista das plantadas. Observação colhida diz também o `destino` do conserto: `mecanismo`, `texto`, `memoria`, `avulsa` ou `pendente`; "já coberta" não é destino (#796).
 Onde mora: `scripts/ideias.cjs`, subcomando `colher --id <id>`, com `{"resultado": "..."}` pela entrada padrão; grava no mesmo ideias.jsonl.
 Cenário: `echo '{}' | node scripts/ideias.cjs colher --id x` sai 1 com `erro: colher exige {"resultado": "..."} na entrada — o que de fato foi entregue`, antes de tocar o arquivo: não se colhe sem dizer o que foi entregue.
 
@@ -36,7 +36,7 @@ Cenário: num repositório sem território, `node scripts/territorio.cjs estagio
 ## enxertar
 Definição: reimplementar o mecanismo de um repositório de terceiro, depois de lido no código, em vez de instalá-lo. É uma das três trilhas do livro de repos, junto com instalar e ler; a âncora escolhe a trilha antes da busca.
 Onde mora: `vigias/livro-de-repos.md`, na seção "Trilha: a âncora escolhe antes da busca", e `vigias/batedor-repos.md`, que traz a trilha de cada candidato da fila.
-Cenário: o `trailhq/Graft`, avaliado em 2026-09-01, desceu da trilha instalar para enxertar, e a linha dele em `vigias/livro-de-repos.md` tem o veredito "Instalar → Enxertar: enxerta".
+Cenário: o `trailhq/Graft`, avaliado em 2026-09-01, desceu da trilha instalar para enxertar, e o registro dele no livro (`livro.cjs buscar trailhq/Graft`) tem o veredito "Instalar → Enxertar: enxerta".
 Evite: roubar
 
 ## worktree de agente

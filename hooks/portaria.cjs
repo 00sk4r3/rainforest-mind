@@ -26,7 +26,7 @@ const fs = require("fs");
 const path = require("path");
 const { execFileSync } = require("child_process");
 const { caminhoExecutavel } = require(path.join(__dirname, "lib", "resolver-executavel.cjs"));
-const { leveDaBranch, protheusAberto } = require(path.join(__dirname, "lib", "caminho-leve.cjs"));
+const { leveDaBranch, protheusAberto, temPastaDePlans, detectarTrilho, conduzido } = require(path.join(__dirname, "lib", "caminho-leve.cjs"));
 
 /**
  * Agentes que pertencem ao Claude Code, não a este repositório. Podem ser
@@ -248,20 +248,22 @@ function agenteFolhaLigado(raiz) {
 }
 
 /* Trilho de fluxo do repositorio (Issue #430, D3): "rainforest" se existe
- * docs/rainforest/estado/, "protheus" se ha docs/plans/*.gates.json, null se nao
- * ha trilho. Mesmo criterio de detectarTrilho em hooks/aviso-fluxo.cjs. Sem como
- * ler docs/plans, nao ha trilho: a portaria nao barra por palpite. */
+ * docs/rainforest/estado/ ou o repositorio e conduzido (D17 do design 2026-12-26),
+ * "protheus" se ha docs/plans/*.gates.json, null se nao ha trilho. Delega a
+ * detectarTrilho de hooks/lib/caminho-leve.cjs, a mesma que aviso-fluxo.cjs usa. */
 function detectarTrilhoFluxo(raiz) {
-  if (fs.existsSync(path.join(raiz, "docs", "rainforest", "estado"))) return "rainforest";
-  const dirPlans = path.join(raiz, "docs", "plans");
-  if (!fs.existsSync(dirPlans)) return null;
-  let arquivos;
-  try {
-    arquivos = fs.readdirSync(dirPlans);
-  } catch (_) {
-    return null;
-  }
-  return arquivos.some((f) => f.endsWith(".gates.json")) ? "protheus" : null;
+  return detectarTrilho(raiz);
+}
+
+/* Os quatro agentes do fluxo rainforest que tem equivalente no trilho protheus
+ * (design 2026-12-10-portaria-protheus, D2). Com o prefixo `rainforest-mind:` ou
+ * nu; outro prefixo (`protheus:...`) nao e deste plugin. */
+const AGENTES_DO_FLUXO_RAINFOREST = new Set(["planejador", "executor", "revisor", "tester"]);
+function agenteDoFluxoRainforest(bruto) {
+  if (typeof bruto !== "string") return false;
+  const i = bruto.indexOf(":");
+  if (i !== -1 && bruto.slice(0, i) !== "rainforest-mind") return false;
+  return AGENTES_DO_FLUXO_RAINFOREST.has(i === -1 ? bruto : bruto.slice(i + 1));
 }
 
 function normalizarNomeAgente(nome) {
@@ -779,6 +781,30 @@ function main() {
     negar(motivo);
   }
 
+  // Design 2026-12-10-portaria-protheus (#795), D1-D5: repositorio do trilho
+  // protheus (docs/plans/*.gates.json, sem docs/rainforest/estado/) nao recebe os
+  // agentes do fluxo rainforest. Mesmo criterio do `estado.cjs iniciar`, que ja
+  // recusa abrir fluxo ali. Vem antes do manifesto e nao olha estagio, `leve` nem
+  // `protheusLibera`: o despacho de 2026-12-07 passou justamente porque o trilho
+  // protheus estava aberto para a branch. A recusa e sobre qual plugin atende o
+  // repositorio, nao sobre o estagio.
+  if (detectarTrilhoFluxo(raiz) === "protheus" && agenteDoFluxoRainforest(nomeAgenteBruto)) {
+    const equivalente = {
+      planejador: "/protheus:plan",
+      executor: "/protheus:implement (protheus:protheus-implementer)",
+      revisor: "protheus:protheus-reviewer e protheus:protheus-spec-reviewer",
+      tester: "/protheus:test-web (E2E de tela) ou /protheus:qa",
+    }[nomeAgente];
+    const motivo =
+      `'${nomeAgenteBruto}' e agente do fluxo rainforest, e este repositorio segue o trilho protheus ` +
+      `(docs/plans/*.gates.json, sem docs/rainforest/estado/). Use o equivalente do plugin protheus: ${equivalente}. ` +
+      `Documentador, depurador, arqueologo e os agentes de leitura continuam liberados. ` +
+      `Se este repositorio tambem usa o fluxo do rainforest (script ou doc que nao e AdvPL/TLPP), ` +
+      `crie docs/rainforest/estado/ e ele passa a ser repositorio misto.`;
+    gravarDespacho(raiz, "deny", nomeAgente, estagioLog, sessao, motivo);
+    negar(motivo);
+  }
+
   // Carrega manifesto. TRÊS níveis, e só um deles soma:
   //
   //   1. `<plugin>/.rainforest/agentes.padrao.json`  — a base embarcada
@@ -1015,11 +1041,15 @@ function main() {
   const leve = trilhoComFluxo && (escreveDeclarado || escrevePorSinal)
     ? Boolean(leveDaBranch({ gitTop: raiz, branch: obterBranch(raiz) }))
     : false;
+  // trilho protheus aberto para a branch libera o escritor tambem com o trilho rainforest na raiz;
+  // a recencia vem do git, que um `git worktree add` nao renova (zerar-issues-21 D2).
+  const protheusLibera = (trilho === "protheus" || escreveDeclarado || escrevePorSinal)
+    && protheusAberto({ gitTop: raiz, branch: obterBranch(raiz) });
   const estagioPermitido = trilho === "protheus"
-    ? protheusAberto({ gitTop: raiz, branch: obterBranch(raiz) })
-    : escrevePorSinal
+    ? protheusLibera
+    : protheusLibera || (escrevePorSinal
       ? Boolean(estResult)
-      : Boolean(estResult) && Array.isArray(estagiosDeclarados) && estagiosDeclarados.includes(estResult.estagio);
+      : Boolean(estResult) && Array.isArray(estagiosDeclarados) && estagiosDeclarados.includes(estResult.estagio));
   const bloqueiaFluxoPulado = trilhoComFluxo && (escreveDeclarado || escrevePorSinal) && !leve && !estagioPermitido;
 
 
@@ -1200,11 +1230,16 @@ function main() {
           diag.abertos.map((a) => `${a.slug} (espera ${a.esperado})`).join(", ");
       }
     }
+    // Repositorio conduzido: o plugin protheus nao abre fluxo ali, entao a saida so cita o rainforest (D17).
+    const citaProtheus = !conduzido(raiz);
     const motivo =
       `${abertura} ${condicao}: exige ${exige}; ` +
       `estagio aberto: ${estagioAtivo} (Issue #430, D3/D5)` +
       diagnostico +
-      `\n  saida 1: abrir ou avancar o fluxo ate ${exige} (rainforest: /rainforest-mind:brainstorm ou ${iniciarDaMensagem}; protheus: /protheus:trabalhar)` +
+      (citaProtheus && temPastaDePlans(raiz)
+        ? `\n  trilho protheus: .gates.json procurado em '${raizBarras}/docs/plans' e '${raizBarras}/*/docs/plans'`
+        : "") +
+      `\n  saida 1: abrir ou avancar o fluxo ate ${exige} (rainforest: /rainforest-mind:brainstorm ou ${iniciarDaMensagem}${citaProtheus ? "; protheus: /protheus:trabalhar" : ""})` +
       saida2 +
       // Issue #442: o comando comeca por string entre aspas, que PowerShell so roda com `& `.
       "\n  em PowerShell, prefixe `& ` aos comandos acima";

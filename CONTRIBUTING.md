@@ -37,6 +37,15 @@ provar equivalência). Ela é a exceção que confirma a regra: ali o Python **�
 teste**, não o meio — a mesma bateria roda contra as duas implementações, e é
 isso que prova que o port não perdeu garantia. Apagar um gêmeo é apagar a
 prova; escrever teste novo em Python é adicionar dependência sem precisar.
+Plano que muda `conferir-entrega.cjs` lista o gêmeo `.py` nos `arquivos:`: o
+`co-mudanca.cjs` não o acha, porque o histórico raramente toca os dois juntos
+(obs-2026-12-02-plano-esquece-gemeo-python-do-conferir-entrega).
+
+Quem edita `agents/*.md` não escreve dentro do bloco `perfil-de-trabalho:inicio`/`fim`,
+que é gerado; confira com `node scripts/perfil.cjs --conferir`
+(obs-2026-12-02-texto-novo-em-agente-dentro-do-bloco-gerado). E antes do push
+de mudança em bateria, rode `node scripts/conferir-caixas.cjs`: custa segundos, e o
+CI leva vinte minutos para dizer o mesmo (obs-2026-12-02-conferir-caixas-barato-antes-do-push).
 
 O CI roda essa linha do gêmeo num **passo próprio** do job `baterias`
 (`.github/workflows/baterias.yml`, depois de "Rodar as baterias"), não dentro de
@@ -314,8 +323,10 @@ Até 2026-08-26 **todo** release foi MINOR, inclusive os que só consertavam
 defeito — o PATCH existia e nunca foi usado. A distinção não é burocracia: o
 número é o único sinal que diz se quem instala precisa reler o README ou não.
 
-**Dois lugares repetem o número e têm que andar juntos:** o
-`.claude-plugin/plugin.json` e o badge de versão no topo do `README.md`.
+**Três lugares repetem o número e têm que andar juntos:** o
+`.claude-plugin/plugin.json`, o `.codex-plugin/plugin.json` e o badge de versão no topo do
+`README.md`. O `testa-plugin-codex.sh` e o `testa-versao.sh` reprovam quando o manifesto
+Codex fica para trás.
 
 **A tag e a release do GitHub não são passo de ninguém.** O push do bump à `main`
 dispara `.github/workflows/release.yml`, que chama `scripts/release-da-versao.cjs`:

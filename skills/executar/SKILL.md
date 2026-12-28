@@ -34,6 +34,7 @@ node scripts/territorio.cjs estagio executar
 - `modo: soma`: despache os dois, o declarado e o do rainforest.
 - `mcp=orquestrador` no agente: ele não enxerga o MCP; **você** consulta as `mcp:` do estágio e cola o resultado no briefing (D8).
 - `aviso: ...`: item indisponível, papel padrão do rainforest; anuncie em uma linha (regra 14, D5). Exit 2 é item obrigatório ausente: pare.
+- `conducao: rainforest`: leia `references/repo-conduzido.md` antes do primeiro despacho.
 
 Com `modo: substitui`, troque o `subagent_type` do despacho pelo agente declarado, mantendo `isolation: "worktree"`.
 Ao fechar, os agentes despachados vão no `--json`: `"territorio":{"agentes":[{"tipo":"<tipo>"}]}` (D9).
@@ -98,6 +99,7 @@ Sensor: <nome>
 Fora da lista ou ilegível registra no log e despacha; só `sensores` malformado nega. Ver `references/sensor-no-briefing.md`.
 
 O briefing de cada agente leva, sempre:
+- **Redirecionamento só para caminho literal.** Critério e comando do briefing escrevem `>` e `>>` para um caminho já escolhido, nunca para `$VAR/...` nem `$(mktemp)`: o `gate-worktree` barra destino que começa com variável e o executor para sem commit (obs-2026-11-11-mktemp-no-criterio-barrado, obs-2026-12-02-briefing-sem-caminho-literal-para-redirecionamento).
 - **O hash da base** (regra 11) com comando de preparo (`node <plugin>/scripts/preparar-worktree.cjs --hash <hash>`; no plugin, relativo; fora, o do cache — regra 11). Agente roda esse comando, cola saída, exit ≠ 0 é aborto.
 - **Os caminhos que a tarefa promete criar**, para o `--espera` da integração
   abaixo — sem eles, arquivo que o agente cria e nunca chega ao commit passa
