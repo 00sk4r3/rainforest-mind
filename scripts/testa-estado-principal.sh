@@ -33,6 +33,7 @@ cp "$SRC/scripts/estado.cjs" "$REPO/scripts/"
 # estado.cjs faz require duro de scripts/lib/ e hooks/lib/ (trava-jsonl,
 # extrair-veredito, primeiro-prompt-jsonl, config). Copia as pastas inteiras:
 # lista irmao a irmao quebrou aqui e em testa-importar-claude-mem (2026-09-23).
+# caixa-sem: hooks/gate-matar-por-nome.cjs — require tardio de scripts/lib/skill-de-app.cjs, usado só ao conferir uma skill de app; esta bateria não confere skill
 cp -r "$SRC/scripts/lib/." "$REPO/scripts/lib/"
 cp -r "$SRC/hooks/lib/." "$REPO/hooks/lib/"
 touch "$REPO/FOCO.md"
@@ -187,6 +188,25 @@ else falhou=$((falhou+1)); echo "  FALHA mutacao nao aplicada: o trecho nao exis
 git checkout -q fluxo/x
 esperado "mutante deixa iniciar passar em fluxo/x (a trava e load-bearing)" 0 node scripts/estado-mutante.cjs iniciar --slug x-mut
 rm -f scripts/estado-mutante.cjs
+
+echo
+echo "== S7. repo do trilho protheus (gates.json, sem docs/rainforest/estado/): iniciar recusa =="
+git checkout -q main
+rm -rf "$REPO/docs/rainforest/estado"  # casos anteriores criaram a pasta; o S7-a precisa do repo sem ela
+mkdir -p "$REPO/docs/plans"
+echo '{}' > "$REPO/docs/plans/a.gates.json"
+saida=$($E iniciar --slug s7 2>&1); got=$?
+esperado "S7-a iniciar sai 2 no trilho protheus" 2 bash -c "exit $got"
+contem "S7-a saida cita o trilho protheus" "trilho protheus" "$saida"
+nao_existe "S7-a s7.json nao foi gravado" "$REPO/docs/rainforest/estado/s7.json"
+mkdir -p "$REPO/docs/rainforest/estado"
+esperado "S7-b iniciar sai 0 com docs/rainforest/estado/ criado" 0 $E iniciar --slug s7b
+rm -rf "$REPO/docs/rainforest/estado" "$REPO/docs/plans"
+esperado "S7-c iniciar sai 0 sem gates e sem estado" 0 $E iniciar --slug s7c
+# Volta 2 do revisor: docs/plans como ARQUIVO nao derruba o iniciar (a copia antiga dava ENOTDIR, exit 1).
+rm -rf "$REPO/docs/rainforest/estado"; mkdir -p "$REPO/docs"; echo x > "$REPO/docs/plans"
+esperado "S7-d iniciar sai 0 com docs/plans como arquivo" 0 $E iniciar --slug s7d
+rm -f "$REPO/docs/plans"
 
 echo
 echo "== resultado: $ok ok, $falhou falhou =="

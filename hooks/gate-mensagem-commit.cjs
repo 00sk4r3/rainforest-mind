@@ -23,13 +23,18 @@
  * MENSAGEM. Vem de `-m`/`--message` (cada ocorrencia e um paragrafo; a
  * segunda em diante ja conta como corpo, exceto se for so trailer) ou de
  * `-F`/`--file <arquivo>` (le o arquivo: primeira linha e assunto, resto e
- * corpo). `-F -` (le de stdin) e heredoc como fonte de `-F -` sao mensagem
- * NAO RESOLVIVEL por este gate — ele nao executa o comando, so le o texto
- * de `tool_input.command` — e barram com exit 2 pedindo `-F <arquivo>`.
+ * corpo). `-F -` so e lido quando a mensagem vem de um heredoc CITADO
+ * (`<<'EOF'` ou `<<"EOF"`) no proprio comando, com a linha de fechamento
+ * presente: o gate le o corpo do texto de `tool_input.command`, sem executar
+ * nada (gates-sem-ruido D4; a semana medida teve 38 bloqueios desse caso).
+ * Qualquer outra forma de `-F -` (heredoc sem aspas, here-string, pipe,
+ * heredoc antes do commit ou separado por `;`) segue NAO RESOLVIVEL e barra
+ * com exit 2 pedindo `-F <arquivo>`.
  * Sem nenhuma fonte de mensagem (nem `-m`, nem `-F`, nem flag de reuso)
  * tambem e nao-resolvivel. `--amend`, `--no-edit`, `-C <rev>` (reusa
- * mensagem) e `-c <rev>` (reusa e edita) pulam toda checagem — a mensagem
- * ja existe em outro commit.
+ * mensagem) e `-c <rev>` (reusa e edita) pulam a checagem so sem mensagem
+ * nova (sem `-m` nem `-F`): a mensagem ja existe em outro commit. Com `-m` ou
+ * `-F`, a mensagem nova e lida e conferida (enxertos-fork D4).
  *
  * ESCOPO/DETECCAO: reaproveita `hooks/lib/tokens-comando.cjs` e
  * `hooks/lib/cwd-efetivo.cjs` (os mesmos modulos de `gate-staging-total.cjs`)
@@ -44,8 +49,8 @@
  * Protege contra: `git commit` direto ou dentro de wrapper conhecido
  * (bash -c, eval, Invoke-Expression/iex, pwsh -Command, cmd /c) com assunto
  * vazio, longo demais, terminando em ponto, ou sem corpo num diff grande;
- * e mensagem que este gate nao consegue ler (`-F -`, heredoc, nem `-m` nem
- * `-F`). Isso inclui `git commit` PELADO, que abriria o editor — o harness
+ * e mensagem que este gate nao consegue ler (`-F -` fora do heredoc citado,
+ * nem `-m` nem `-F`). Isso inclui `git commit` PELADO, que abriria o editor — o harness
  * nao tem editor, e o commit que fecha um merge com conflito resolvido cai
  * aqui: o gesto e `git commit -F .git/MERGE_MSG` (achado da revisao,
  * 2026-09-12).
@@ -63,15 +68,18 @@
  * nunca perda de trabalho, entao nao ha necessidade de escape dedicado.
  */
 
-const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { caminhoExecutavel } = require(path.join(__dirname, "lib", "resolver-executavel.cjs"));
-const { segmentosComAspas } = require("./lib/cwd-efetivo.cjs");
+const { gitDeHook } = require(path.join(__dirname, "lib", "resolver-executavel.cjs"));
+const { acharGitAcima } = require(path.join(__dirname, "lib", "caminho-real.cjs"));
+const {
+  segmentosComAspas, dialetoDoWrapper, emLeituraAntiga, cwdPorSegmento, normalizarMsys,
+  CD, PUSHD, SET_LOCATION, PUSH_LOCATION,
+} = require("./lib/cwd-efetivo.cjs");
 const {
   tokensComAspas, ehComando, posicaoDeComando, textoAPartir, desempacotarWrapperDeString,
 } = require("./lib/tokens-comando.cjs");
-const { mascararCorposDeHeredoc } = require("./lib/heredoc.cjs");
+const { mascararCorposDeHeredoc, tetoDoAnalisado, mensagemDoTeto } = require("./lib/heredoc.cjs");
 
 // Flags globais do git (antes do subcomando) que consomem o token seguinte.
 const FLAG_GLOBAL_COM_VALOR = new Set([
@@ -83,14 +91,15 @@ const LIMITE_ASSUNTO = 72;
 const LIMITE_ARQUIVOS = 3;
 const LIMITE_LINHAS = 150;
 
-function git(dir, args) {
-  try {
-    return execFileSync(caminhoExecutavel("git"), ["-C", dir, ...args], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    return null;
-  }
+// `gitDeHook`: o repositorio medido vem do `cd` do comando (enxertos-fork D5), e a config dele nao
+// pode rodar programa dentro do hook, antes da aprovacao do comando.
+const git = gitDeHook;
+
+// O `main` roda duas vezes por comando liberado (duas-leituras): o aviso sai uma vez so.
+let avisouInativo = false;
+function avisaInativo(texto) {
+  if (!avisouInativo) process.stderr.write(`[gate-mensagem-commit] ${texto} — gate INATIVO nesta chamada.\n`);
+  avisouInativo = true;
 }
 
 /**
@@ -117,7 +126,8 @@ function analisaGitCommit(toks) {
  * (substituicao de comando, variavel) — tratado como "nao achei nada aqui",
  * nao como bloqueio: este gate e sobre FORMA de mensagem, nao sobre evasao.
  */
-function analisaSegmentoCommit(segTexto, ferramenta) {
+// #736 (D3): o interno do wrapper se segmenta no dialeto do wrapper.
+function analisaSegmentoCommit(segTexto, ferramenta, dialeto = ferramenta === "PowerShell" ? "powershell" : "bash") {
   const toks = tokensComAspas(segTexto);
   const g = analisaGitCommit(toks);
   if (g) return g;
@@ -125,8 +135,9 @@ function analisaSegmentoCommit(segTexto, ferramenta) {
   if (pos === null) return null;
   const { interno, ilegivel } = desempacotarWrapperDeString(textoAPartir(toks, pos), { ferramenta });
   if (ilegivel || interno === null) return null;
-  for (const sub of segmentosComAspas(interno)) {
-    const r = analisaSegmentoCommit(sub, ferramenta);
+  const dInterno = dialetoDoWrapper(toks[pos].v, dialeto);
+  for (const sub of segmentosComAspas(interno, dInterno === "powershell" && !emLeituraAntiga(), { dialeto: dInterno })) {
+    const r = analisaSegmentoCommit(sub, ferramenta, dInterno);
     if (r) return r;
   }
   return null;
@@ -134,11 +145,62 @@ function analisaSegmentoCommit(segTexto, ferramenta) {
 
 /** Acha o primeiro `git commit` em qualquer segmento do comando bruto. */
 function achaGitCommit(cmd, ferramenta) {
-  for (const seg of segmentosComAspas(cmd)) {
+  // Na leitura antiga (D4), sem o PowerShell, como a base.
+  for (const seg of segmentosComAspas(cmd, ferramenta === "PowerShell" && !emLeituraAntiga())) {
     const g = analisaSegmentoCommit(seg, ferramenta);
-    if (g) return g;
+    if (g) return { ...g, seg };
   }
   return null;
+}
+
+/**
+ * enxertos-fork D5: o cwd EFETIVO do segmento do `git commit` (o `cd` que vem antes
+ * na cadeia vale), para o `diff --cached` e para o `-F <arquivo>` relativo. Mesma
+ * conta de `hooks/gate-fechar-issue.cjs` (`cwdPorSegmento`). Destino incerto, ou
+ * segmento que o mapa nao acha, mantem o cwd do evento (o comportamento de antes).
+ * Chama `cwdPorSegmento` direto, sem o embrulho de `hooks/gate-fechar-issue.cjs`:
+ * o `rodarComDuasLeituras(main)` do fim do arquivo ja cobre as duas leituras.
+ */
+function cwdDoCommit(cmdParaAnalise, seg, ferramenta, cwdDoEvento) {
+  const ps = ferramenta === "PowerShell";
+  const mapa = ps
+    ? cwdPorSegmento(cmdParaAnalise, cwdDoEvento, false, { ferramentaPowerShell: true })
+    : cwdPorSegmento(cmdParaAnalise, cwdDoEvento, undefined, { noclobber: true });
+  const alvo = seg.trim();
+  const k = mapa.findIndex((e) => e.seg.trim() === alvo);
+  if (k < 0) return cwdDoEvento;
+  // enxertos-fork D5: `cd` que só roda sob condição não é efetivo. Os
+  // separadores vêm de `fins` (o `segmentosComAspas` da mesma leitura de `cwdPorSegmento`),
+  // onde `e` é `&&` ou `||`.
+  if (cdCondicionalAntes(cmdParaAnalise, ps, mapa, k)) return cwdDoEvento;
+  const entrada = mapa[k];
+  return !entrada.incerto ? entrada.cwd : cwdDoEvento;
+}
+
+const MOVEDORES_DE_DIRETORIO = [CD, PUSHD, SET_LOCATION, PUSH_LOCATION];
+const ehMovedorDeDiretorio = (texto) => MOVEDORES_DE_DIRETORIO.some((re) => re.test(texto));
+
+/**
+ * enxertos-fork D5: `true` se algum `cd`/`pushd`/`Set-Location`/`Push-Location`
+ * antes do commit (segmento `k` do mapa) esta separado do commit por `;` ou quebra de linha,
+ * ou se o comando tem `||`. Nesses casos o commit pode rodar sem o `cd` ter dado certo, o
+ * destino e incerto e quem chama usa o cwd do evento (o comportamento da base). Com `&&` do
+ * `cd` ate o commit (`git status && cd y && git commit`), o `cd` e efetivo.
+ */
+function cdCondicionalAntes(cmd, ps, mapa, k) {
+  const fins = segmentosComAspas(cmd, false, { ferramentaPowerShell: ps, noclobber: !ps }).fins || [];
+  // enxertos-fork D5: `cd` separado do commit por `;` ou quebra de linha
+  // (fins ";") só roda sob condição. Com `&&` depois do `cd` o commit só roda se o `cd` deu
+  // certo, então o `cd` é efetivo. Desvio: `fins` não distingue `&&` de `||` (os dois são
+  // "e"), então qualquer `||` no comando torna o `cd` incerto (`true || cd x && git commit`
+  // roda o commit no cwd do evento, se o `true` der certo).
+  const temOu = cmd.includes("||");
+  for (let j = 0; j < k; j += 1) {
+    if (!ehMovedorDeDiretorio(mapa[j].seg)) continue;
+    if (temOu) return true;
+    for (let t = j; t < k; t += 1) if (fins[t] === ";") return true;
+  }
+  return false;
 }
 
 /**
@@ -203,6 +265,77 @@ function leFlagsCommit(argsToks) {
     i += 1;
   }
   return { mParts, fFile, reusaMensagem };
+}
+
+// Lista branca da primeira linha de um commit por heredoc (gates-sem-ruido D4,
+// rodada 4 do revisar; enxertos-fork D3 acrescenta as formas inertes). Palavra
+// literal: simples (sem `$`, crase, `\`, `;`, `|`, `<`, `>`) ou entre aspas
+// duplas sem `"`, `$`, crase, `\` nem quebra de linha; o delimitador e um nome
+// simples entre aspas simples.
+const PALAVRA_SIMPLES = "[A-Za-z0-9_.@+,~%/:=-]+";
+// enxertos-fork D3: palavra entre aspas nunca começa com `-`, em nenhum
+// lugar da lista branca. O shell tira as aspas, e `"--receive-pack=x"` chegaria ao git
+// como opção (`git push origin "--receive-pack=touch x"` passava).
+const PALAVRA_ASPAS = "\"(?!-)[^\"$`\\\\\\n]*\"";
+const PALAVRA_LITERAL = "(?:" + PALAVRA_SIMPLES + "|" + PALAVRA_ASPAS + ")";
+// enxertos-fork D3: opção de leitura do git (segmento `git rev-parse|log|status|diff|show`
+// antes do commit) só passa se casar EXATAMENTE com esta lista branca, tirada das leituras
+// medidas. Lista branca e não de proibidas: o git aceita abreviação de opção longa
+// (`--outp=x` é `--output=x`), e `--output` grava arquivo, `--ext-diff` e `--textconv`
+// rodam programa. Cada entrada casa a palavra inteira (o espaço ou o ` && ` depois dela
+// é exigido pela regex de fora).
+const OPCOES_DE_LEITURA = [
+  "-[0-9]+", `--format=${PALAVRA_LITERAL}`, `--pretty=${PALAVRA_LITERAL}`,
+  "--oneline", "--short", "--porcelain", "--porcelain=v[12]", "--show-toplevel",
+  "--abbrev-ref", "--stat", "--cached", "--staged", "--name-only", "--name-status",
+  "--ignore-cr-at-eol", "--",
+];
+// Palavra de leitura: opção da lista branca, ou palavra sem `-` na frente (literal). Entre
+// aspas vale o `(?!-)` de `PALAVRA_ASPAS` (`"--output=x"` chegaria ao git como `--output=x`).
+const PALAVRA_DE_LEITURA = `(?:${OPCOES_DE_LEITURA.join("|")}|(?!-)${PALAVRA_SIMPLES}|${PALAVRA_ASPAS})`;
+// enxertos-fork D3: opções do `git commit` antes do `-F -`. Lista branca
+// (o git aceita abreviação de opção longa: `--fix=HEAD` é `--fixup=HEAD`), então o que não
+// está aqui barra. `--trailer`, `--squash`, `--fixup`, `--template`, `--cleanup` e
+// `--no-verify` mudam ou pulam a checagem da mensagem; por isso ficam de fora.
+const OPCOES_DE_COMMIT = [
+  "-q", "--quiet", "-s", "--signoff", "-a", "--all", "--allow-empty", `--author=${PALAVRA_SIMPLES}`,
+  "--amend", "--no-edit", "-S", "--gpg-sign", "--no-gpg-sign", "-v", "--verbose", "--no-post-rewrite",
+];
+// enxertos-fork D3: argumentos do `&& git push` no fim do comando. Palavra
+// sem `-` na frente, ou exatamente `-u`, `--set-upstream`, `--force-with-lease`, `--tags` e `-q`.
+// Palavra com `+` na frente é refspec de push forçado e barra. Entre aspas vale a mesma
+// regra: `(?![-+])` no lugar do `(?!-)` de `PALAVRA_ASPAS`.
+const ARGS_DE_PUSH = "(?:-u|--set-upstream|--force-with-lease|--tags|-q|(?![-+])" + PALAVRA_SIMPLES +
+  "|\"(?![-+])[^\"$`\\\\\\n]*\")";
+const LINHA0_HEREDOC = new RegExp(
+  `^(?:(?:cd ${PALAVRA_LITERAL}|git add ${PALAVRA_LITERAL}(?: ${PALAVRA_LITERAL})*|` +
+  `git (?:rev-parse|log|status|diff|show)(?: ${PALAVRA_DE_LEITURA})*|git branch --show-current) && )*` +
+  `git commit(?: (?:${OPCOES_DE_COMMIT.join("|")}))* -F - <<(-?)(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)")` +
+  `(?: && git push(?: ${ARGS_DE_PUSH})*)?$`
+);
+
+/**
+ * Mensagem de `git commit -F -` quando o stdin e um heredoc CITADO (D4).
+ * Devolve a string da mensagem ou `null` (o gate entao barra como antes).
+ * So a forma literal: a PRIMEIRA linha do comando casa `LINHA0_HEREDOC`, e o
+ * corpo sao as linhas seguintes ate a primeira igual ao delimitador (com `<<-`,
+ * sem as tabulacoes a esquerda, como no bash). Com o commit na primeira linha,
+ * nenhum heredoc anterior existe; com aspa dupla so em volta de palavra literal, e
+ * sem `$`, crase nem `\` na linha (`<`, `>`, `;`, `|` e `&` so dentro dessa aspa), nada
+ * toma o stdin nem estende a linha. Rodadas 2 a 4 do revisar mostraram que
+ * ler heredoc generico (lista negra de formas) sempre deixava vizinha aberta.
+ */
+function mensagemDeHeredoc(cmd) {
+  if (typeof cmd !== "string" || cmd.includes("\r")) return null;
+  const linhas = cmd.split("\n");
+  const m = LINHA0_HEREDOC.exec(linhas[0]);
+  if (!m) return null;
+  const delim = m[2] || m[3];
+  const tira = (l) => (m[1] === "-" ? l.replace(/^\t+/, "") : l);
+  for (let i = 1; i < linhas.length; i += 1) {
+    if (tira(linhas[i]) === delim) return linhas.slice(1, i).map(tira).join("\n");
+  }
+  return null;
 }
 
 /**
@@ -277,6 +410,14 @@ function main() {
   if (ev.tool_name !== "Bash" && ev.tool_name !== "PowerShell") process.exit(0);
   const cmd = (ev.tool_input || {}).command;
   if (typeof cmd !== "string") process.exit(0);
+  if (ev.tool_name === "Bash") {
+    // D14: corpo de heredoc analisado acima do teto barra antes de qualquer segmentacao.
+    const tetoHeredoc = tetoDoAnalisado(cmd);
+    if (tetoHeredoc.excede) {
+      process.stderr.write("BLOQUEADO pelo gate de mensagem de commit do rainforest-mind.\n\n" + mensagemDoTeto(tetoHeredoc));
+      process.exit(2);
+    }
+  }
 
   // Issue #263: corpo de heredoc nao e comando, e nao pode ser varrido em
   // busca de `git commit` — mesma mascara que `gate-staging-total.cjs` usa.
@@ -285,25 +426,38 @@ function main() {
   if (!achado) process.exit(0); // comando sem `git commit`
 
   const { mParts, fFile, reusaMensagem } = leFlagsCommit(desmontarFlagsCurtas(achado.argsToks));
-  if (reusaMensagem) process.exit(0); // --amend/--no-edit/-C/-c: mensagem ja existe
+  // enxertos-fork D4: reuso de mensagem pula a checagem so sem mensagem nova (`-m` ou `-F`).
+  // --amend/--no-edit/-C/-c sem mensagem nova saem aqui.
+  const temMensagemNova = mParts.length > 0 || fFile !== null;
+  if (reusaMensagem && !temMensagemNova) process.exit(0);
 
-  if (fFile === "-") {
+  // `-F -<<EOF` colado vira o arquivo `-<<EOF`, que nao existe, e o gate saia
+  // INATIVO (rodada 4 do revisar): stdin disfarcado de arquivo barra.
+  if (typeof fFile === "string" && fFile.startsWith("-<")) {
+    bloqueia("mensagem via `-F -` (stdin) ou heredoc nao e resolvivel por este gate — use -F <arquivo>");
+  }
+  const mensagemHeredoc = fFile === "-" ? mensagemDeHeredoc(cmd) : null;
+  if (fFile === "-" && mensagemHeredoc === null) {
     bloqueia("mensagem via `-F -` (stdin) ou heredoc nao e resolvivel por este gate — use -F <arquivo>");
   }
 
   const cwdDoEvento = ev.cwd || process.cwd();
+  // enxertos-fork D5: o repositório do commit é o do `cd` da cadeia, não o do evento.
+  const cwdDoRepo = cwdDoCommit(cmdParaAnalise, achado.seg, ev.tool_name, cwdDoEvento);
   const partes = [...mParts];
   if (fFile !== null && fFile !== "-") {
-    const caminho = path.isAbsolute(fFile) ? fFile : path.join(cwdDoEvento, fFile);
+    const arquivo = normalizarMsys(fFile); // `/c/x` do Git Bash: o Node leria `C:\c\x`
+    const caminho = path.isAbsolute(arquivo) ? arquivo : path.join(cwdDoRepo, arquivo);
     let conteudo;
     try {
       conteudo = fs.readFileSync(caminho, "utf8");
     } catch {
-      process.stderr.write(`[gate-mensagem-commit] nao consegui ler '${caminho}' — gate INATIVO nesta chamada.\n`);
+      avisaInativo(`nao consegui ler '${caminho}' (para a mensagem ser conferida, grave o arquivo num comando anterior e passe o caminho absoluto, sem variavel e fora de /tmp)`);
       process.exit(0);
     }
     partes.push(conteudo);
   }
+  if (mensagemHeredoc !== null) partes.push(mensagemHeredoc);
 
   if (partes.length === 0) {
     bloqueia("nenhuma mensagem resolvivel (sem -m, sem -F, sem flag de reuso) — use -F <arquivo>; fechando merge, -F .git/MERGE_MSG");
@@ -317,12 +471,16 @@ function main() {
   }
   if (assunto.endsWith(".")) bloqueia("assunto termina em ponto final");
 
-  const numstatRaw = git(cwdDoEvento, ["diff", "--cached", "--numstat"]);
+  let falha = null;
+  const numstatRaw = git(cwdDoRepo, ["diff", "--cached", "--numstat"], { aoFalhar: (f) => { falha = f; } });
   if (numstatRaw === null) {
-    // Sem resposta do git: ou o cwd nao e repo (silencioso — nao ha o que
-    // avisar), ou o proprio git esta quebrado (avisa e libera mesmo assim).
-    if (git(cwdDoEvento, ["--version"]) === null && git(process.cwd(), ["--version"]) === null) {
-      process.stderr.write(`[gate-mensagem-commit] git nao respondeu para '${cwdDoEvento}' — gate INATIVO nesta chamada.\n`);
+    // Sem resposta do git: ou o proprio git esta quebrado, ou so este diff falhou num
+    // repositorio (#849), e nos dois avisa e libera; ou o cwd nao e repo, e nao ha o que
+    // avisar. Quem diz se e repo e o disco: o git ja falhou aqui.
+    if (git(cwdDoRepo, ["--version"]) === null && git(process.cwd(), ["--version"]) === null) {
+      avisaInativo(`git nao respondeu para '${cwdDoRepo}'`);
+    } else if (fs.existsSync(cwdDoRepo) && acharGitAcima(cwdDoRepo)) {
+      avisaInativo(`nao consegui medir o stage de '${cwdDoRepo}' (etapa ${falha.etapa}, status ${falha.status}, sinal ${falha.sinal}, erro ${falha.erro})`);
     }
     process.exit(0);
   }
@@ -337,4 +495,5 @@ function main() {
   process.exit(0);
 }
 
-main();
+// #736 (D4): a leitura nova e a antiga do segmentador; barra se qualquer uma barrar.
+require("./lib/duas-leituras.cjs").rodarComDuasLeituras(main);

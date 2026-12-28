@@ -1,6 +1,7 @@
 ---
 name: setup
 description: Carregue na primeira vez que o rainforest roda numa máquina — conduz a entrevista guiada que monta a pasta de dados e decide o que fica ligado — ou quando o usuário quiser mudar uma peça, por projeto ou para tudo. Também quando o `/saude` acusar que a pasta de dados não existe ou é a do plugin.
+argument-hint: '[vazio conduz a entrevista ou mostra o estado; ou "desliga o gate de staging aqui"]'
 ---
 
 # Setup
@@ -31,18 +32,7 @@ vira pergunta) e as `sugestoes` de projeto.
   **"Mudar uma parte"** (recomendada) ou **"Refazer a entrevista"**. Quem já configurou
   não atravessa a entrevista para trocar uma chave.
 
-## Como andar cada passo
-
-- **Uma pergunta por turno**, com `AskUserQuestion`. Opções geradas do que o
-  `--plano-entrevista` e a máquina mostram, nunca lista inventada; marque a recomendada.
-- **Chave com `perguntar: false` não vira pergunta.** É ferramenta que não está nesta
-  máquina (`detectado: false`) ou chave fixa. Ela aparece no resumo final, não na conversa.
-- **Já configurado vira "manter / ajustar / refazer".** Se a chave tem `origem` diferente
-  de `padrao`, ou o projeto já está registrado, mostre o valor atual e ofereça manter
-  (recomendada), ajustar ou refazer. Valor no padrão é pergunta comum.
-- **Nada é gravado durante a entrevista.** As respostas se acumulam e só viram arquivo no
-  fim, de uma vez — entrevista abandonada no meio não deixa configuração pela metade.
-- **Respondeu "pula" ou "depois"**: fica o valor atual, e segue.
+Para o ritmo de cada passo e o fechamento da entrevista, leia `skills/setup/references/entrevista.md`.
 
 ## Ordem da entrevista
 
@@ -98,50 +88,6 @@ Pergunte em que ele está trabalhando agora. **Não grave**: o dono do `FOCO.md`
 `/foco`. Guarde o texto e, depois do `--aplicar`, rode `/foco <texto>`. Sem foco
 declarado o radar de escopo não tem contra o que medir.
 
-## Fechar a entrevista
-
-1. Monte o payload num arquivo temporário (nome único, fora do repositório):
-   `{ "chaves": {...}, "projetos": [{ "slug", "caminho" }], "estrategia": "..." }` —
-   só o que ele decidiu; campo ausente fica como está.
-2. `node scripts/setup.cjs --aplicar <arquivo> --ensaio` e mostre a saída **inteira**:
-   cada chave com valor de antes e de depois, cada projeto, o `ESTRATEGIA.md` e o escopo.
-   Acrescente a lista das `fixas` — os gates de segurança ficam ligados sem pergunta, e
-   ele precisa saber que existem.
-3. Confirme com `AskUserQuestion`: **"Gravar"** (recomendada) ou **"Ajustar"** (volta à
-   pergunta que ele apontar). Sem a palavra dele, nada é gravado.
-4. `node scripts/setup.cjs --aplicar <arquivo>`. Exit 2 é recusa e **nada foi
-   gravado**: leia o stderr. Erro de chave, valor ou caminho se corrige no payload — volte
-   ao passo 2. Recusa de escopo `usuario` porque a pasta de dados resolvida é a
-   `.rainforest/` do **projeto** não se corrige no payload: diga a ele que a configuração
-   de usuário iria parar no repositório, e ofereça as duas saídas — gravar no projeto
-   (`--escopo projeto`, sabendo que pode ir para o commit) ou apontar `RFM_ROOT` para uma
-   pasta de dados própria e refazer o `--ensaio`.
-5. **Confira pela saída real**: rode `node scripts/setup.cjs --plano-entrevista` e
-   confira, chave a chave, que o `valor` de cada chave do payload é o decidido — é ele que
-   traz o valor de chave de texto (`idioma`), que o estado sem argumento não mostra. Linha
-   do `--ensaio` com aviso de que o projeto vence o escopo usuário termina com o valor do
-   projeto, e isso é o esperado; fora disso, divergência é defeito a reportar, não detalhe.
-6. Entregue o foco ao `/foco` e apague o arquivo temporário.
-
-## Mudar uma parte
-
-Comece por `node scripts/setup.cjs`, que não escreve nada: ele diz onde está a pasta de
-dados, o que está ligado e **de onde veio cada valor** — projeto, usuário ou padrão. Leia
-isso antes de propor mudança: metade das vezes o que ele quer já está do jeito que quer.
-
-```
-node scripts/setup.cjs --desligar <chave> [--escopo projeto|usuario]
-node scripts/setup.cjs --ligar    <chave> [--escopo projeto|usuario]
-node scripts/setup.cjs --projeto <slug> --caminho <dir> [--apelido a,b]
-node scripts/setup.cjs --remover-projeto <slug>
-```
-
-**O escopo é a parte que exige a palavra dele**: *isto vale só neste repositório, ou em
-tudo?* `--escopo projeto` vence o de usuário e grava dentro do repo — pode acabar no
-commit de alguém. Diga isso antes de gravar. O padrão é `usuario`; não adivinhe
-`projeto` só porque a conversa começou dentro de um repositório. Na primeira vez o
-escopo é sempre `usuario`.
-
 ## Chaves
 
 A coluna **Grupo** diz em que passo da entrevista a chave vira pergunta; `—` é chave fixa
@@ -159,9 +105,11 @@ o grupo que vale é o do campo `entrevista` no catálogo.
 | `gate-repo-alheio` | — | barra escrita cujo destino está dentro de outro repositório git |
 | `gate-git-verificacao` | — | barra pulo de verificação no git (`--no-verify`, `-n` em commit, `--no-gpg-sign`) |
 | `gate-fechar-issue` | — | barra `gh issue close` direto, palavra-chave falsa e `gh pr`/`gh issue` de escrita sem evidência |
+| `gate-issue-no-pr` | — | barra `gh issue create` cujo corpo cita código que a branch em curso já muda (o erro se corrige na branch, sem Issue) |
 | `gate-merge-auto` | — | barra `gh pr merge --auto`, que sem check obrigatório mergeia sem esperar o CI |
 | `gate-agente-em-voo` | — | barra sessão quando há agente em voo que morreu |
 | `gate-turno-prometido` | — | barra turno que promete despacho ou espera de máquina sem concretizar, ou que pede licença para seguir com `executar-autonomo` ligada |
+| `aviso-termo-recusado` | — | avisa o modelo, uma vez por turno, quando o texto reaparece com termo que o Luís já recusou (`hooks/termos-recusados.json`) |
 | `gate-pergunta-memoria` | — | barra uma vez o turno com `Q<n>` que a memória do projeto já responde, e aponta sessões vivas de outros repos |
 | `gate-verificador-staged` | — | barra commit quando o `verificador-staged` do config reprova o staged |
 | `contrato-veredito` | — | grava o veredito de uma linha do revisor em SubagentStop |
@@ -202,40 +150,63 @@ o grupo que vale é o do campo `entrevista` no catálogo.
 | `transfer-codex` | ferramentas | transfere a sessão para uma thread Codex, sob demanda |
 | `gate-review-codex` | ferramentas | o revisor em Codex revisa a última resposta no Stop; falha fechada |
 | `contexto-alto-tokens` | — | tokens de contexto a partir dos quais o `exigir` avisa na fronteira de estágio; padrão 310000, `0` desliga |
+| `orquestrador-chamadas` | — | chamadas seguidas ao modelo sem despachar agente a partir das quais a janela principal é avisada e barrada uma vez; padrão 10, `0` desliga os dois |
+| `orquestrador-contexto-tokens` | — | tokens de contexto a partir dos quais o aviso e a trava valem; padrão 120000, `0` desliga os dois |
+| `orquestrador-trava` | — | recusa uma vez o comando de terminal da janela principal que passou dessas chamadas sem despachar agente; desligada, sobra só o aviso |
 | `fechar-mergear` | fechar | o `fechar` mergeia o PR (squash) depois do CI verde; desligada, para no PR aberto |
 | `executar-autonomo` | fechar | do plano ok ao merge, decide sem perguntar e registra com `estado.cjs decidir` |
 
-## A portaria de subagente não se liga — ela já está ligada
+Para mudar uma parte, a portaria de subagente e o que este setup não faz, leia `skills/setup/references/manutencao.md`.
 
-Não há chave para ela, de propósito. A portaria está registrada no `hooks/hooks.json` do
-**plugin**, com matcher `Task|Agent`: decide em toda sessão em que o plugin está
-habilitado, em qualquer repositório — é o que a regra 10 promete.
+## Ao ser chamada por /rainforest-mind:setup
 
-**Não há nada a instalar, e é isso que o usuário precisa ouvir.** O manifesto que ela lê
-vem embarcado no plugin, em `.rainforest/agentes.padrao.json`: repo sem manifesto próprio
-é o caso **normal**. Um repositório que queira outra lista cria o próprio
-`.rainforest/agentes.json`, e ele **substitui o padrão por inteiro** — não soma; um agente
-que ele não declarar não volta pelo padrão. É assim que um repo consegue *barrar* um
-agente.
+Conduza o argumento recebido — ou, se vazio, comece pela pergunta
+"primeira vez ou de novo?" desta skill.
 
-O portão exige manifesto **e** estágio ativo. Num repositório sem fluxo aberto não há
-estágio, e o caminho é a autorização explícita do usuário na própria sessão — que
-dispensa o portão de estágio e **só** ele. Quando um despacho for negado, o stderr diz
-qual manifesto foi lido e de qual nível; leia essa linha antes de propor mudança.
+Comece **sempre** por `node scripts/setup.cjs --plano-entrevista`, que não escreve
+nada. Com `primeira_vez: true`, a skill conduz a entrevista: uma pergunta por vez, e
+tudo gravado de uma vez no fim, por `--aplicar`, depois de ele ver o `--ensaio`. Com
+`primeira_vez: false`, mostre o estado (`node scripts/setup.cjs`, que diz o que está
+ligado e **de onde veio cada valor**) e mude só a parte que ele pedir.
 
-## O que este setup NÃO faz
+Dois pontos param e esperam a palavra dele, e não são formalidade:
 
-**Não instala manifesto de agentes.** Se a portaria acusar `instalacao incompleta do
-rainforest-mind`, é o `.rainforest/agentes.padrao.json` ausente da instalação do plugin:
-o conserto é atualizar ou reinstalar o plugin, nunca criar arquivo no repo do usuário.
+- **`nivel: plugin`** na pasta de dados significa que o foco e as ideias que
+  aparecem na abertura são **de quem publicou o plugin**, não dele. Diga assim.
+- **`--escopo projeto`** grava dentro do repositório e pode acabar no commit de
+  outra pessoa. A pergunta é "só aqui ou em tudo?", e o padrão é `usuario`.
 
-**Não recomenda automação para o projeto** — hooks, MCP, subagentes, skills novas. Isso
-tem dono oficial: a skill `claude-automation-recommender`, do plugin `claude-code-setup`
-da Anthropic. Aponte para ela.
+**Caminho de projeto também é setup.** A seção `PROJETOS` do estado mostra o
+vocabulário de slugs (`slug -> pasta`), que é o que vai no campo `projeto` das
+ideias e o que o `semear` usa para traduzir pasta em slug:
 
-**Não conserta instalação**: `claude doctor` faz isso, e `/saude` cobre o que nenhum dos
-dois sabe.
+```
+node scripts/setup.cjs --projeto <slug> --caminho <dir> [--apelido a,b]
+node scripts/setup.cjs --remover-projeto <slug>
+```
 
-**Condição de parada**: nada é gravado sem ele ter visto o diff e dito "gravar". Setup que
-escolhe sozinho vira configuração que ninguém lembra de ter feito — e configuração
-esquecida é indistinguível de defeito.
+Duas coisas que o estado já denuncia e você deve ler em voz alta quando
+aparecerem: caminho marcado **`<- NAO EXISTE nesta maquina`** (o `semear` nunca
+vai casar aquela pasta com o slug, e o erro é silencioso), e **um slug por
+repositório** — frente, cliente ou branch dentro do repo vão no `projeto_nota`,
+não em slug novo.
+
+**As pontes também são setup.** A seção `PONTES` diz quais agentes recebem as
+regras deste plugin (`ponte-claude`, `ponte-codex`, `ponte-gemini`, todas
+desligadas por padrão) — e é o que o `/ponte` usa como alvo quando ninguém passa
+`--agente`. O que o `/setup` **não** guarda, de propósito: em quais repositórios a
+ponte já foi gerada. Isso é estado que envelhece sem ninguém conferir, e o arquivo
+no repo (com o marcador `rainforest-mind:inicio`) é a fonte da verdade.
+
+**Os vigias nascem desligados.** As rondas exigem PowerShell agendado, um
+`claude.exe` no caminho e um destino de envio configurado; quem não tem isso não
+deve descobrir por erro em tarefa agendada. Ligar é escolha dele:
+`--ligar vigias`. Com a chave desligada o `run-vigia.ps1` sai limpo (exit 0) e
+**não** escreve em `vigias/ERROS.md`. Cada ronda tem também a chave dela
+(`vigia-batedor-repos`, `vigia-jardineiro-ideias`, `vigia-revisao-bimestral`,
+`vigia-sentinela-foco`, `vigia-tickets`), ligada por padrão: desligar uma cala só
+aquela ronda, com a mesma saída limpa.
+
+O que criar de automação neste projeto é outra pergunta e tem dono oficial: a
+skill `claude-automation-recommender`, do plugin `claude-code-setup`. Aponte
+para ela em vez de opinar.

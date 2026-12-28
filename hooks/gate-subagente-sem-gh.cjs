@@ -31,15 +31,16 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { execFileSync } = require("node:child_process");
-const { caminhoExecutavel } = require(path.join(__dirname, "lib", "resolver-executavel.cjs"));
+const { gitDeHook } = require(path.join(__dirname, "lib", "resolver-executavel.cjs"));
 const {
   tokensComAspas, posicaoDeComando, textoAPartir,
   WRAPPERS_QUE_REPASSAM, WRAPPERS_DE_COMANDO, desempacotarWrapperDeString,
   OPERADORES_DE_DOIS, colapsaContinuacaoDeLinhaNoTopo, semContrabarra,
 } = require("./lib/tokens-comando.cjs");
-const { corpoDeHeredoc, linhaDoHeredocTemInterpretador, fimDaLinhaLogica } = require("./lib/heredoc.cjs");
-const { cwdPorSegmento, normalizarMsys } = require("./lib/cwd-efetivo.cjs");
+const { corpoDeHeredoc, linhaDoHeredocTemInterpretador, fimDaLinhaLogica, restoDepoisDoHeredoc, mascararCorposDeHeredoc, classificarDestinoDoHeredoc, tetoDoAnalisado, mensagemDoTeto } = require("./lib/heredoc.cjs");
+const { cwdPorSegmento: cwdPorSegmentoDaLib, normalizarMsys, comLeituraAntiga, pipeDeNoclobber } = require("./lib/cwd-efetivo.cjs");
+// #736: o mapa de cwd sai da leitura antiga, a mesma da base (ver comLeituraAntiga).
+const cwdPorSegmento = (...a) => comLeituraAntiga(() => cwdPorSegmentoDaLib(...a));
 
 /**
  * D2 — tabela de VERBOS DE ESCRITA por família de subcomando `gh`. A linha
@@ -164,6 +165,81 @@ function comandoGhEhEscrita(subcomandos, { familiaDesconhecidaEscreve = false } 
   return verbos.has(posicionais[1].v);
 }
 
+// Revisao 6: `${x}gh` (variavel colada ao `gh`) barrava na base porque o segmentador partia
+// nas chaves; com o `${NOME}` juntado ao token (D17), a cabeca passou a ser `${x}gh`. A
+// variavel pode valer vazio, entao sai da comparacao, junto com as aspas e o `.exe`.
+// Vale tambem na posicao de comando depois de wrapper (`env ${x}gh`), onde a W2 nao olha.
+// Revisao 7: qualquer expansao que pode valer vazio sai (`${...}` em qualquer forma, `$NOME`,
+// `$1`, `$@`, `$*`, `$#`, `$?`, `$!`, `$$`, `$-`).
+// Revisao 8: `${...}` sai por varredura linear, nunca por regex `[^}]*`. Num token com milhares de
+// `${` sem `}` o regex varria ate o fim a cada um (quadratico: 45 s com 40 KB). Aqui, sem `}` a
+// frente nao ha mais nada a fechar e a varredura para. Com `comPalavra`, `${NOME:-palavra}` (e
+// `-`, `=`, `+`, `?`) vira a palavra, que e o que o bash usa com a variavel vazia.
+function semChaves(token, comPalavra = false) {
+  let saida = "";
+  let i = 0;
+  while (i < token.length) {
+    const a = token.indexOf("${", i);
+    if (a === -1) { saida += token.slice(i); break; }
+    const f = token.indexOf("}", a + 2);
+    if (f === -1) { saida += token.slice(i); break; }
+    saida += token.slice(i, a);
+    if (comPalavra) {
+      const dentro = token.slice(a + 2, f);
+      const op = /^[A-Za-z_][A-Za-z0-9_]*:?[-=+?]/.exec(dentro);
+      if (op) saida += dentro.slice(op[0].length);
+    }
+    i = f + 1;
+  }
+  return saida;
+}
+
+// A ordem importa: `$NOME` sai antes de `${...}`. Ao contrario, `$x${y}gh` virava `$xgh` e a
+// variavel `xgh` saia inteira.
+// Revisao 9: `${x:-${y}}gh` (chaves aninhadas) para no `}` de dentro e deixa `${y}gh`. A
+// varredura se repete ate o texto parar de mudar (cada passada e linear; no maximo 16).
+function semChavesAteParar(token, comPalavra) {
+  let t = token;
+  for (let k = 0; k < 16; k += 1) {
+    const n = semChaves(t, comPalavra);
+    if (n === t) return n;
+    t = n;
+  }
+  // Revisao 10: 16 passadas sem parar e aninhamento que nenhum comando de verdade usa. Falha
+  // fechada: a cabeca conta como `gh`.
+  return "gh";
+}
+
+function semVariavelColada(token) {
+  return token.includes("$") ? semChavesAteParar(token.replace(/\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?!$-]/g, "")) : token;
+}
+
+// Falha fechada (revisao 7): `$'g'h` chega ao token como `$gh`, e `${x}$'g'h` como `${x}$gh`.
+// Uma so leitura nao cobre as formas. Tres candidatos, e basta um virar `gh`: sem as expansoes;
+// sem os `${...}` e depois sem os `$` (o `$'...'` do ANSI-C); e com `${NOME:-palavra}` (e
+// `-`, `=`, `+`, `?`) trocado pela palavra, que e o que o bash usa com a variavel vazia.
+// Depois, escapes decodificados, contrabarra e aspas fora.
+function cabecaViraGh(cabeca) {
+  const semDolar = (t) => t.split("$").join("");
+  const candidatos = cabeca.includes("$") ? [
+    semVariavelColada(cabeca),
+    semDolar(semChaves(cabeca)),
+    semDolar(semChavesAteParar(cabeca, true)),
+  ] : [cabeca];
+  for (const c of candidatos) {
+    const t = semContrabarra(c).replace(/['"]/g, "").toLowerCase();
+    if (/(^|\/)gh(\.exe)?$/.test(t)) return true;
+  }
+  // Revisao 9: o tokenizador tira as aspas, e `${x}$y'gh'` chega como `${x}$ygh`: o nome da
+  // variavel acabava na aspa, mas a fronteira sumiu. Sem as chaves, um token que comeca por `$`
+  // e so tem `$` e letras antes do `gh` final conta como `gh` (falha fechada, como na base).
+  if (cabeca.includes("$")) {
+    const u = semChavesAteParar(cabeca, true).replace(/['"]/g, "");
+    if (u.startsWith("$") && /^[$\w]*gh(\.exe)?$/i.test(u)) return true;
+  }
+  return false;
+}
+
 /**
  * Índice da primeira ocorrência de `padrao` (par [família, verbo]) como
  * sub-sequência CONTÍGUA (case-insensitive, sem contrabarra) em `tokens`, ou
@@ -176,7 +252,10 @@ function indiceSequenciaGh(tokens, padrao) {
     // sozinha na posição do `gh` conta como `gh` — o gate não sabe o valor.
     const cabeca = tokens[i];
     const ehVariavel = /^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?$/.test(cabeca);
-    if (!ehVariavel && semContrabarra(cabeca).toLowerCase() !== "gh") continue;
+    // Token sem `g` e sem contrabarra nao vira `gh` depois de desescapado (o `\x67` tem
+    // contrabarra): pula o `semContrabarra`, que pesava em corpo analisado de 1 MB.
+    if (!ehVariavel && !/[gG\\]/.test(cabeca)) continue;
+    if (!ehVariavel && !cabecaViraGh(cabeca)) continue;
     const familia = semContrabarra(tokens[i + 1]).toLowerCase();
     if (familia !== padrao[0]) continue;
     if (familia === "api") return i; // api decidido à parte, por flags
@@ -206,7 +285,11 @@ let TEXTOS_DE_HEREDOC = [];
  * tarefa 1 não inclui mover esta função — `gate-bateria-sem-timeout.cjs` já
  * segue o mesmo precedente de manter a própria segmentação.
  */
-function segmentosParaGate(cmd) {
+function segmentosParaGate(cmd, opcoes = {}) {
+  // D3 (rodada 14), revisao 2: o bash divide a palavra no `$IFS` tambem aqui
+  // (`gh${IFS}issue${IFS}close${IFS}12`). Mesma troca do gate-fechar-issue,
+  // inclusive o `_` quando colado num `#` (o comentario e decidido antes da expansao).
+  cmd = cmd.replace(/(\$\{IFS\}|\$IFS(?![A-Za-z0-9_]))(?=(#?))/g, (m, ifs, cerquilha) => (cerquilha ? " \\" : " "));
   cmd = colapsaContinuacaoDeLinhaNoTopo(cmd);
   const segmentos = [];
   let atual = "";
@@ -240,6 +323,13 @@ function segmentosParaGate(cmd) {
       atual += c;
       continue;
     }
+    // #752: o `|` de `>|` (noclobber) é redirecionamento e não separa, pela regra da lib
+    // (`pipeDeNoclobber`), para o texto casar com o do mapa de cwd. Linha vinda do PowerShell
+    // (`opcoes.powershell`, passado pelo gate-publicacao-destino) segue cortando.
+    if (opcoes.powershell !== true && pipeDeNoclobber(cmd, i)) {
+      atual += c;
+      continue;
+    }
     if (c === "&" && cmd[i + 1] === "&") {
       if (atual.trim()) segmentos.push(atual);
       atual = "";
@@ -257,6 +347,22 @@ function segmentosParaGate(cmd) {
       atual = "";
       i++;
       continue;
+    }
+    // D17 (revisao 5): `${NOME}` e expansao de parametro, nao grupo de comandos. Partir nas
+    // chaves deixava `${G} issue close 7` em tres pedacos, e o `gh` sumia da frente da familia.
+    // So o nome simples fica inteiro: `${x:-$(gh ...)}`, `${ gh ...; }` (funsub do bash 5.3) e
+    // crase dentro das chaves seguem partidos, para o que roda la dentro virar segmento
+    // (revisao de seguranca do commit 5c964878).
+    // Revisao 7: `${NOME:-palavra}` (e `-`, `=`, `+`, `?`) com palavra so de letras, digitos e
+    // `_./-` tambem fica inteiro: nada roda la dentro, e com a variavel vazia o bash usa a
+    // palavra (`${x:-g}h` executa `gh`). Palavra com `$`, crase ou espaco segue partida.
+    if (c === "$" && cmd[i + 1] === "{") {
+      const m = /^\$\{[A-Za-z_][A-Za-z0-9_]*(?::?[-=+?][A-Za-z0-9_.\/-]*)?\}/.exec(cmd.slice(i, i + 260));
+      if (m) {
+        atual += m[0];
+        i += m[0].length - 1;
+        continue;
+      }
     }
     if (c === ";" || c === "|" || c === "\n" || c === "(" || c === ")" || c === "{" || c === "}") {
       if (atual.trim()) segmentos.push(atual);
@@ -321,18 +427,20 @@ function segmentosParaGate(cmd) {
         }
         atual += cmd.slice(i + 2, j);
 
-        if (linhaDoHeredocTemInterpretador(cmd, i)) {
+        // #789 (D8): a classe do destino (#737, D1) decide se o corpo e codigo.
+        if (classificarDestinoDoHeredoc(cmd, i, heredoc, Math.min(heredoc.fim, cmd.length)).classe === "analisado") {
           for (const sub of segmentosParaGate(heredoc.corpo)) {
             if (sub.trim()) segmentos.push(sub);
           }
-        } else {
-          TEXTOS_DE_HEREDOC.push(heredoc.corpo);
         }
+        // Revisao 7 (D17): o corpo analisado tambem passa pela varredura de texto, como todo corpo
+        // passava na base. Assim ele nunca fica mais fraco que a base, qualquer que seja a grafia.
+        TEXTOS_DE_HEREDOC.push(heredoc.corpo);
 
         const inicioCorpo = fimDaLinhaLogica(cmd, i);
         if (inicioCorpo !== -1 && inicioCorpo < heredoc.fim) {
           const fechado = inicioCorpo + 1 + heredoc.corpo.length < heredoc.fim;
-          const depois = fechado ? cmd.slice(heredoc.fim - 1) : '';
+          const depois = fechado ? restoDepoisDoHeredoc(cmd, heredoc.fim) : '';
           cmd = cmd.slice(0, inicioCorpo) + depois;
         }
         i = j - 1;
@@ -654,12 +762,7 @@ function arquivoIsento(caminho, cwd) {
   const base = path.basename(caminho);
   if (!/^testa-/.test(base)) return false;
   const dir = path.dirname(caminho);
-  try {
-    execFileSync(caminhoExecutavel("git"), ["-C", dir, "ls-files", "--error-unmatch", base], { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
-  }
+  return gitDeHook(dir, ["ls-files", "--error-unmatch", base]) !== null;
 }
 
 /**
@@ -701,12 +804,60 @@ function arquivoDeScriptExecutado(caminhoBruto, cwd) {
  * efetivo ONDE ESTE SEGMENTO roda (D4) — usado só para resolver caminho
  * relativo de arquivo executado.
  */
+// Shells que leem o script da entrada padrão: `bash <<< 'x'` roda `x`.
+const SHELLS_DE_HERE_STRING = new Set(["bash", "sh", "zsh", "ksh", "dash", "fish"]);
+
+/**
+ * Texto depois de CADA `<<<` que está FORA de aspas no segmento. O bash usa o
+ * último here-string, e conferir só o primeiro deixava `bash <<< 'echo' <<< $'gh ...'`
+ * passar (revisão de segurança do commit 6b306b39): todos são conferidos.
+ */
+function restosDepoisDeHereString(segmento) {
+  const restos = [];
+  let aspa = null;
+  let ansi = false;
+  for (let i = 0; i < segmento.length; i++) {
+    const c = segmento[i];
+    if (aspa) {
+      if ((aspa === '"' || ansi) && c === "\\") { i++; continue; }
+      if (c === aspa) aspa = null;
+      continue;
+    }
+    if (c === "\\") { i++; continue; }
+    if (c === "<" && segmento.startsWith("<<<", i)) { restos.push(segmento.slice(i + 3)); i += 2; continue; }
+    if (c === "'" || c === '"') { ansi = segmento[i - 1] === "$"; aspa = c; }
+  }
+  return restos;
+}
+
+/** A palavra que o bash lê logo depois do `<<<` (com aspas, `$'...'` e contrabarra). */
+function palavraDeHereString(resto) {
+  const s = resto.replace(/^[ \t]+/, "");
+  let palavra = "";
+  let aspa = null;
+  let ansi = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (aspa) {
+      if ((aspa === '"' || ansi) && c === "\\" && i + 1 < s.length) { palavra += c + s[i + 1]; i++; continue; }
+      if (c === aspa) aspa = null;
+      palavra += c;
+      continue;
+    }
+    if (/[\s;&|()<>]/.test(c)) break;
+    if (c === "\\" && i + 1 < s.length) { palavra += c + s[i + 1]; i++; continue; }
+    if (c === "'" || c === '"') { ansi = palavra.endsWith("$"); aspa = c; }
+    palavra += c;
+  }
+  return palavra;
+}
+
 function processarSegmento(segmento, cwd) {
   const toks = tokensComAspas(segmento);
   if (toks.length === 0) return;
 
   const pos = posicaoDeComando(toks);
-  if (pos !== null && normalizarExecutavel(toks[pos].v) === "gh") {
+  if (pos !== null && (normalizarExecutavel(semVariavelColada(toks[pos].v)) === "gh" || cabecaViraGh(toks[pos].v))) {
     const subcomandos = toks.slice(pos + 1).map((t) => t.v);
     if (comandoGhEhEscrita(subcomandos, { familiaDesconhecidaEscreve: true })) {
       bloqueiaEscrita(segmento);
@@ -724,6 +875,51 @@ function processarSegmento(segmento, cwd) {
     const achado = arq === null ? null : arquivoDeScriptExecutado(arq, cwd);
     if (achado !== null) bloqueiaArquivo(achado);
     return;
+  }
+
+  // zerar-issues-14, tarefa 5 (achado 2): here-string que alimenta um shell
+  // (`bash <<< 'x'`, `bash <<<$'x'`, com ou sem espaço) é o script, lido como o
+  // `bash -c` dessa palavra. O `--` faz a palavra ser o script, nunca uma opção.
+  // Revisao 2: shell que roda um ARQUIVO (`bash ./deploy.sh <<< "$x"`) le o
+  // here-string como dado, nao como script. Palavra com `/` ou `.` antes do `<<<`,
+  // que nao seja opcao, e o arquivo. `bash -o pipefail <<<` segue lido como script.
+  // A primeira palavra que nao e opcao decide; `-s`/`-i` (soltos ou agrupados)
+  // antes dela fazem o shell ler o script do stdin mesmo com argumento
+  // (`bash -s ./x <<< ...`; revisao de seguranca do commit 4fb5da84), e `--` para.
+  // Opcao com valor (`-o x`, `+O x`, `--rcfile x`, `--init-file x`) consome a
+  // palavra seguinte, e `/dev/stdin`, `/dev/fd/0`, `/proc/self/fd/0` e `-` sao o
+  // proprio stdin (revisao de seguranca do commit 4fb5da84).
+  const argsAntes = pos === null ? [] : toks.slice(pos + 1);
+  let rodaArquivo = false;
+  for (let k = 0; k < argsAntes.length; k++) {
+    const v = argsAntes[k].v;
+    if (v.includes("<<<") || v === "--" || v === "-") break;
+    if (/^[-+]/.test(v)) {
+      if (/^-[A-Za-z]*[si]/.test(v)) break;
+      if (/^[-+][A-Za-z]*[oO]$/.test(v) || /^--(rcfile|init-file)$/.test(v)) k += 1;
+      continue;
+    }
+    // Falha fechada: caminho que passa por `dev` ou `proc` (`//dev/stdin`,
+    // `/dev/./stdin`, `../../dev/fd/0`) pode ser o stdin, e caminho montado por
+    // variavel ou substituicao nao se resolve aqui; nos dois o here-string e lido
+    // como script (revisao de seguranca do commit d9edb887).
+    const caminho = v.replace(/["']/g, "").replace(/\/+/g, "/");
+    // Glob, til, chave e contrabarra tambem montam o caminho (`/de?/stdin`).
+    rodaArquivo = /[/.]/.test(caminho) && !/(^|\/)(dev|proc)(\/|$)/.test(caminho) && !/[$`\\*?[\]{}~]/.test(caminho);
+    break;
+  }
+  if (pos !== null && SHELLS_DE_HERE_STRING.has(exeNorm) && !rodaArquivo) {
+    for (const resto of restosDepoisDeHereString(segmento)) {
+      const palavra = palavraDeHereString(resto);
+      if (palavra === "") continue;
+      // O nome real do shell: o `fish` tem regra própria no desempacotador
+      // (revisão de segurança do commit c66b56ee).
+      const hs = desempacotarWrapperDeString(`${exeNorm} -c -- ${palavra}`);
+      if (hs.ilegivel) bloqueiaIlegivel(segmento);
+      if (hs.interno !== null) {
+        for (const sub of segmentosParaGate(hs.interno)) processarSegmento(sub, cwd);
+      }
+    }
   }
 
   const { interno, ilegivel } = pos === null
@@ -767,14 +963,19 @@ function processarSegmento(segmento, cwd) {
   const toksSemComentario = idxComentario === -1 ? toks : toks.slice(0, idxComentario);
   const valores = toksSemComentario.map((t) => t.v);
   const primeiro = valores.length ? normalizarExecutavel(valores[0]) : null;
-  if (primeiro !== null && !ehPrefixoOuWrapperConhecido(primeiro)) {
+  // Revisao 7: depois de wrapper conhecido a W2 nao olhava, e `sudo $xgh pr merge 3` (variavel na
+  // posicao de comando) passava. Com expansao na posicao de comando, a W2 olha dali em diante.
+  const inicioW2 = primeiro !== null && !ehPrefixoOuWrapperConhecido(primeiro) ? 0
+    : pos !== null && pos < valores.length && toks[pos].v.includes("$") ? pos : -1;
+  if (inicioW2 !== -1) {
+    const valoresW2 = valores.slice(inicioW2);
     for (const padrao of PADROES_DE_ESCRITA) {
-      const idx = indiceSequenciaGh(valores, padrao);
+      const idx = indiceSequenciaGh(valoresW2, padrao);
       if (idx === -1) continue;
       if (padrao[0] === "api") {
         // `api` decidido por flags — recolhe o resto do segmento a partir
         // dali e aplica a mesma checagem de `comandoGhEhEscrita`.
-        if (comandoGhEhEscrita(valores.slice(idx + 1))) bloqueiaEscrita(segmento);
+        if (comandoGhEhEscrita(valoresW2.slice(idx + 1))) bloqueiaEscrita(segmento);
       } else {
         bloqueiaEscrita(segmento);
       }
@@ -814,6 +1015,12 @@ function main() {
 
   const comando = ev.tool_input && ev.tool_input.command;
   if (typeof comando !== "string" || !comando) process.exit(0);
+  // D14: corpo de heredoc analisado acima do teto barra antes de qualquer segmentacao.
+  const tetoHeredoc = tetoDoAnalisado(comando);
+  if (tetoHeredoc.excede) {
+    process.stderr.write("BLOQUEADO pelo gate de subagente sem GitHub do rainforest-mind.\n\n" + mensagemDoTeto(tetoHeredoc));
+    process.exit(2);
+  }
 
   // D4: cwd EFETIVO de cada segmento de nível superior (`cd`/`pushd`/`popd`/
   // `env -C`/`git -C`, via a lib comum) — para resolver caminho relativo de
@@ -823,16 +1030,37 @@ function main() {
   // de casamento (wrapper de string, heredoc reprocessado) cai no cwd do
   // payload, conservador.
   let porSegmentoCwd = [];
+  let porSegmentoCwdCru = [];
   try {
-    porSegmentoCwd = cwdPorSegmento(comando, projeto);
+    // #752: o `>|` é redirecionamento, e a palavra seguinte é o arquivo.
+    // #789 (D8): o mapa é montado sobre o texto com os corpos de heredoc que são
+    // dado mascarados; o do texto cru é a reserva para o segmento que não casa.
+    const textoMascarado = mascararCorposDeHeredoc(comando);
+    porSegmentoCwd = cwdPorSegmento(textoMascarado, projeto, undefined, { noclobber: true });
+    // Sem corpo mascarado os dois textos sao o mesmo: o mapa cru e o mesmo mapa.
+    porSegmentoCwdCru = textoMascarado === comando ? porSegmentoCwd : cwdPorSegmento(comando, projeto, undefined, { noclobber: true });
   } catch {
     porSegmentoCwd = [];
+    porSegmentoCwdCru = [];
   }
+  // Indice por texto (trim) -> cwd da PRIMEIRA entrada, como a varredura linear fazia.
+  // Comando grande gera milhares de segmentos (corpo analisado linha a linha), e varrer
+  // a lista a cada um era quadratico (revisao 3 do heredoc-inverter: +7,7 s com 16
+  // corpos de 60 KB).
+  function indicePorTexto(lista) {
+    const m = new Map();
+    for (const item of lista) {
+      const k = item.seg.trim();
+      if (!m.has(k)) m.set(k, item.cwd);
+    }
+    return m;
+  }
+  const indiceCwd = indicePorTexto(porSegmentoCwd);
+  const indiceCwdCru = indicePorTexto(porSegmentoCwdCru);
   function cwdDoSegmento(segmento) {
     const alvo = segmento.trim();
-    for (const item of porSegmentoCwd) {
-      if (item.seg.trim() === alvo) return item.cwd;
-    }
+    if (indiceCwd.has(alvo)) return indiceCwd.get(alvo);
+    if (indiceCwdCru.has(alvo)) return indiceCwdCru.get(alvo);
     return projeto;
   }
 

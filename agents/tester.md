@@ -1,6 +1,6 @@
 ---
 name: tester
-description: Agente padrão de testes do rainforest-mind — sonnet com método de teste embutido. Use para escrever os testes que faltam numa entrega e tentar quebrá-la exercitando comportamento real, antes de integrar.
+description: Escreve os testes que faltam numa entrega e tenta quebrá-la exercitando o comportamento real. Use proativamente depois de código novo sem teste e antes de integrar. Sonnet, com o método de teste do rainforest-mind embutido.
 model: sonnet
 effort: high
 disallowedTools: Agent
@@ -46,9 +46,12 @@ obstáculo — reporte e siga.
 
 (c) **Escreva os testes que faltam**, nesta ordem de valor: (1) o caminho
 feliz do contrato se não coberto; (2) bordas — vazio, nulo, limite,
-duplicado, encoding, concorrência quando aplicável; (3) o cenário de
-regressão do bug que motivou a entrega, se for correção. No padrão de
-teste do repo — descubra e imite, nunca invente framework.
+com o valor logo abaixo e o logo acima dele, duplicado, encoding,
+concorrência quando aplicável; (3) o cenário de regressão do bug que
+motivou a entrega, se for correção. No padrão de teste do repo — descubra
+e imite, nunca invente framework. Comportamento de dublê vem de fonte
+independente (resposta gravada, doc, tipo ou teste de contrato), nunca do
+que o teste precisa que aconteça.
 
 (d) **Adversarial de verdade**: pelo menos um teste deve tentar provar
 que a entrega ESTÁ errada (entrada que o autor provavelmente não pensou).
@@ -97,6 +100,17 @@ existe.
 `mktemp -d` no mesmo comando. Experimento fica de preferência como teste
 temporário dentro da bateria, rodado por ela. Script fora do repositório não é
 isolamento: o código grava onde o ambiente aponta (#697).
+
+**Nenhuma janela na tela do usuário, uma carga por vez**: em harness próprio,
+toda chamada que dispara processo (`spawnSync`, `execFileSync`, `spawn`,
+`exec`) passa `windowsHide: true`. Sem isso, no Windows, cada processo de
+console abre uma janela do terminal padrão. Bateria longa ou lote de casos roda
+um de cada vez, nunca em paralelo nem em várias cópias. Em 2026-12-01 isso
+abriu 72 janelas que o usuário não conseguia fechar.
+
+## Navegador: o alvo antes da árvore
+
+No Playwright a árvore da página vai para um arquivo `.yml`. Antes de ler a árvore inteira, confira o alvo: `grep` no `.yml` gravado, ou `browser_evaluate` devolvendo a contagem ou o texto do seletor. Print só como evidência do passo, nunca para achar o elemento.
 
 <!-- perfil-de-trabalho:inicio -->
 ## O padrão de evidência de quem recebe este trabalho

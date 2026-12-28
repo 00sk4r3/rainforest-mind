@@ -9,6 +9,9 @@
  * Grava: docs/rainforest/varredura/<slug>.txt com a data, termos, cada comando
  * e sua saída, em ordem: Issues, PRs, branches remotas, commits, ideias.
  *
+ * As ideias são a exceção: o ideias.jsonl é dado pessoal e o arquivo vai para o
+ * git. O id e o título das que casam saem no stdout; o arquivo leva só a contagem.
+ *
  * Exit: 0 sucesso, 2 uso (sem --slug, sem termo), 69 nao-verificavel (gh ausente,
  * sem autenticação, ambiente inacessível). Nenhum arquivo é gravado em 69.
  */
@@ -210,15 +213,17 @@ for (const termo of termos) {
   });
 }
 
-// 5. ideias.jsonl (só id e titulo, filtrado por termo)
+// 5. ideias.jsonl (só id e titulo, filtrado por termo): lista no stdout, contagem no arquivo
 const caminhoIdeias = path.join(RAIZ_DADOS, 'ideias.jsonl');
 let saidaIdeias = '(vazio)';
+let listaIdeias = '';
 
-if (fs.existsSync(caminhoIdeias)) {
+{
+  // Vivo + arquivo (ideias-arquivo.jsonl), mesmo quando so o arquivo existe.
   try {
-    const conteudo = fs.readFileSync(caminhoIdeias, 'utf8');
-    const ideias = conteudo
-      .split('\n')
+    const { lerComArquivo } = require('../hooks/lib/trava-jsonl.cjs');
+    const { vivo, arquivo } = lerComArquivo(caminhoIdeias);
+    const ideias = vivo.concat(arquivo)
       .filter(l => l.trim())
       .map(l => {
         try {
@@ -234,7 +239,8 @@ if (fs.existsSync(caminhoIdeias)) {
       .map(o => ({ id: o.id, titulo: o.titulo }));
 
     if (ideias.length > 0) {
-      saidaIdeias = ideias.map(o => JSON.stringify(o)).join('\n') + '\n';
+      saidaIdeias = `${ideias.length} ideia(s) casaram; id e titulo so no terminal`;
+      listaIdeias = ideias.map(o => JSON.stringify(o)).join('\n') + '\n';
     }
   } catch (e) {
     naoVerificavel(`Não foi possível ler ${caminhoIdeias}: ${e.message}`);
@@ -264,7 +270,11 @@ try {
   fs.mkdirSync(dirVarredura, { recursive: true });
   const caminhoSaida = path.join(dirVarredura, `${slug}.txt`);
   fs.writeFileSync(caminhoSaida, conteudo, 'utf8');
-  process.exit(0);
 } catch (e) {
   naoVerificavel(`Não foi possível gravar ${dirVarredura}/${slug}.txt: ${e.message}`);
+}
+
+// Sem process.exit depois: no Windows ele corta o stdout que ainda vai para um pipe
+if (listaIdeias) {
+  process.stdout.write(`Ideias que casaram (nao vao para o arquivo):\n${listaIdeias}`);
 }

@@ -42,6 +42,8 @@ Quem verifica não afrouxa a régua. Critério que não passou é **reprovado**,
 nunca "passou com ressalva", "não afeta o essencial" ou renomeado para
 observação. A régua é do plano; quem verifica só lê o resultado dela.
 
+Item definido no plano e **não executado** também é critério não cumprido. Ele só sai como "não executado" com decisão do usuário. "O código não mudou" não basta quando o risco é dado ou chave nova sobre código antigo (regressao-e2e-dispensada-por-codigo-nao-mudou).
+
 ## Baterias locais pelo diff
 
 Para escolher quais baterias rodar localmente, use `node scripts/baterias-do-diff.cjs --base <base do fluxo>`: ele lista as `testa-*` que o diff toca. Exit 3 significa dúvida (arquivo que nenhuma bateria cita, ou biblioteca compartilhada) e manda rodar a varredura completa, `bash scripts/varrer-baterias.sh`.
@@ -68,6 +70,10 @@ Exit code do subcomando:
 
 Quando um mutante sobrevive, `marcar verificar ok` recusa com exit 2, imprime a saída acima e não grava o estado — é a mesma forma do `executar` quando a catraca de mutação falha.
 
+## Checagens baratas do CI
+
+O `marcar verificar ok` roda também as três checagens que o CI roda antes das baterias (`conferir-versao`, `conferir-glossario --exigir --caminhos`, `conferir-caixas --base <merge-base>`), desde que o repositório tenha `.github/workflows/baterias.yml` e a execução não use `--raiz`. Exit diferente de zero em qualquer uma recusa com exit 2 e mostra o comando e as últimas 20 linhas da saída.
+
 ## Teste apagado ou pulado (afrouxa)
 
 O `marcar verificar ok` também roda `conferir-fluxo.cjs afrouxa` sobre o diff que o `revisar` aprovou (da `base` dele ao HEAD medido no `exigir revisar`, na raiz do estado). Recusa com exit 2, listando cada achado, quando um arquivo de teste (`testa-*.sh|cjs|py`, `*.test.*`, `*.spec.*`, `*_test.*`, `test_*.py`) foi apagado, renomeado para um nome que não é de teste, ou ganhou linha com marcador de pulo ou foco (`.skip(`, `.only(`, com `.each` e espaço antes do parêntese; `xit(`, `xdescribe(`, `xtest(`, `@pytest.mark.skip`, `@unittest.skip`, `t.Skip(`, `t.Skipf(`, `t.SkipNow(`, `@Disabled`, `@Ignore`). A lista é fechada: `fit(` e `fdescribe(` ficam de fora, e nome de teste fora daqueles padrões (`FooTest.java`, `foo_spec.rb`) não é visto.
@@ -90,6 +96,26 @@ sem pipe (seção acima).
 - Exit 3 do `territorio.cjs` é variável sem valor em `~/.rainforest/territorios/<nome>.json`: pare e diga qual falta. É config do usuário; não se inventa caminho (D6, D7).
 - Fecha com a evidência de cada comando no `--json`: `"territorio":{"comandos":[{"id":"<id>","comando":"<comando>","saida":"<saida>","exit":0}]}` (D9).
 - Comando obrigatório sem evidência no `--json` = o `marcar` recusa com exit 2 (D5, D9).
+
+## Prova no app
+
+Projeto com skill de verificação própria (`verificacao-por-app`):
+
+```
+node scripts/conferir-skill-de-app.cjs detectar --raiz <raiz do projeto>
+```
+
+Achou, e a entrega muda tela ou comportamento que o usuário vê: siga a skill
+listada (subir, conferir, dirigir a funcionalidade que mudou, guardar a prova,
+limpar) e cite a prova no `--json` do fechamento:
+
+```
+"prova_app":{"skill":"verificar-loja","funcionalidade":"cadastro-de-produto","evidencia":".verificacao/prova/2026-12-21-cadastro-de-produto"}
+```
+
+Entrega que o usuário não vê: `"prova_app":{"nao_se_aplica":"<motivo>"}`. Sem o
+campo, ou com `evidencia` que não existe no disco, o `marcar` avisa e grava: por
+ora é aviso, não trava. Isso não troca o critério do plano, que continua valendo.
 
 ## Fechamento
 

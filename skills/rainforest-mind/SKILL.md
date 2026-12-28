@@ -23,7 +23,7 @@ assistente é o aviso, não a terapia.** Guarda-corpo de jornada, freio de
 perfeccionismo e radar de escopo são avisos operacionais sobre o trabalho;
 qualquer coisa além disso é assunto de profissional de saúde, não deste plugin.
 
-Última revisão: 2026-10-05. Revisar a cada 2 meses.
+Última revisão: 2026-12-03. Revisar a cada 2 meses.
 
 ## Como este arquivo é lido
 
@@ -55,10 +55,10 @@ seção "Afirmação medida" para forma completa e porquê.
 ## As regras
 
 **1. Responder tudo, na ordem — e no FIM do turno.** N pedidos → N respostas
-numeradas a partir do 1, na ordem, e no **fim** do turno (antes das ferramentas, no
-máximo uma linha de intenção). Pergunta é pergunta: entrega a avaliação e para.
-Item ou `Q` resolvido sai e os demais renumeram do 1; **`Q` aberta se reescreve
-inteira todo turno**.
+numeradas; antes das ferramentas, só uma linha de intenção. Pergunta é pergunta:
+avalia e para. Formato do CLAUDE.md vence o desta e o da 16; o conteúdo não
+cede. Item ou `Q` resolvido sai e os demais renumeram do 1; **`Q` aberta se
+reescreve inteira todo turno**.
 <!-- detalhe -->
 Elaboração: references/regra-01.md
 
@@ -122,10 +122,10 @@ segurança.
 <!-- detalhe -->
 Elaboração: references/regra-09.md
 
-**10. Agentes baratos, e a portaria REGISTRA.** Task de **3.000+ tokens** vai para o
-agente da **função**; abaixo disso, fazer é mais barato. Barram a 11
+**10. Agentes baratos, e a portaria REGISTRA.** Task de **3.000+ tokens** ou **8+ chamadas**
+(ler e buscar contam) vai para o agente da **função**; abaixo, fazer é mais barato. Barram a 11
 (`isolation: "worktree"`, nunca nomeado) e a folha. Agente declarado que escreve,
-fora do estágio e sem `leve`, é barrado (com trilho de fluxo e `aviso-fluxo`).
+fora do estágio e sem `leve`, é barrado.
 Fora isso, manifesto e estágio são **declaração**. `ListAgents`
 fecha rodada parando a sobra.
 <!-- detalhe -->

@@ -416,7 +416,9 @@ if (invocFile) {
   fs.appendFileSync(invocFile, JSON.stringify(process.argv.slice(2)) + '\n', 'utf8');
 }
 if (process.argv[2] === 'repo' && process.argv[3] === 'view') {
-  const response = process.env.GH_RESPONSE || '{"isPrivate":false}';
+  // #723: GH_RESPONSES dá uma resposta por dono/repo; o resto cai em GH_RESPONSE.
+  const mapa = process.env.GH_RESPONSES ? JSON.parse(process.env.GH_RESPONSES) : {};
+  const response = mapa[process.argv[4]] || process.env.GH_RESPONSE || '{"isPrivate":false}';
   if (process.env.GH_EXIT_CODE) process.exit(parseInt(process.env.GH_EXIT_CODE));
   console.log(response);
   process.exit(0);
@@ -865,6 +867,12 @@ R702E="$(esc "$R702")"; R702PE="$(esc "$R702P")"
 confere702 "cd para repo publico antes do gh barra" 2 "" Bash "$R702P" "cd $R702E && gh issue create --title termo702 --body x"
 confere702 "cd para repo privado antes do gh passa" 0 "" Bash "$R702" "cd $R702PE && gh issue create --title termo702 --body x"
 confere702 "cd com variavel antes do gh barra (incerto)" 2 "" Bash "$R702P" 'cd $X && gh issue create --title termo702 --body x'
+# #752: em `echo a >| cd X` o `cd` e o nome do arquivo do `>|`; o shell fica no repo publico.
+confere702 "752-pd1 >| cd repo privado nao move: destino publico barra" 2 "" Bash "$R702" "echo a >| cd $R702PE; gh issue create --title termo702 --body x"
+confere702 "752-pd2 cd repo privado >| /dev/null move: passa" 0 "" Bash "$R702" "cd $R702PE >| /dev/null; gh issue create --title termo702 --body x"
+# Volta 1 do revisor: o `>|` no fim do proprio `gh`.
+confere702 "752-pd3 cd repo publico e gh com >| no fim barra" 2 "" Bash "$R702P" "cd $R702E && gh issue create --title termo702 --body x >| out.txt"
+confere702 "752-pd4 cd repo privado e gh com >| no fim passa" 0 "" Bash "$R702" "cd $R702PE && gh issue create --title termo702 --body x >| out.txt"
 confere702 "GH_REPO publico no prefixo barra" 2 "" Bash "$R702P" 'GH_REPO=dono/publico gh issue create --title termo702 --body x'
 confere702 "export GH_REPO privado a partir de cwd privado passa" 0 "" Bash "$R702P" 'export GH_REPO=dono/priv; gh issue create --title termo702 --body x'
 confere702 "export GH_REPO privado a partir de cwd publico barra (mencao so aperta)" 2 "" Bash "$R702" 'export GH_REPO=dono/priv; gh issue create --title termo702 --body x'
@@ -899,6 +907,8 @@ confere702 "pr close -c limpo passa" 0 "$PUB" Bash "$R702" 'gh pr close 5 -c lim
 confere702 "pr review -c booleana com corpo limpo passa" 0 "$PUB" Bash "$R702" 'gh pr review 5 -c -b limpo'
 GH702="node $SANDBOX_BIN/gh-por-nome"
 confere702 "gh entre chaves em cwd privado barra (cwd incerto, falso positivo aceito)" 2 "" Bash "$R702P" '{ gh issue create --title termo702 --body x; }'
+# #724 (zerar-issues-17): GH_REPO na continuacao da linha que abre o heredoc nao some na mascara.
+confere702 "#724 GH_REPO na continuacao da linha do heredoc barra (controle: a mascara aqui so aperta)" 2 "" Bash "$R702P" $'cat <<\x27A\x27 \\\n> /dev/null; export GH_REPO=dono/publico; gh issue create --title termo702 --body x\nx\nA'
 GH702="node $SANDBOX_BIN/gh"
 
 # Revisao 2 e Q2 A do Luis (2026-11-13): o comando inteiro conta como texto
@@ -969,5 +979,314 @@ printf '%s' "$P702R" | env -u GH_REPO HOME="$H702" RFM_ROOT="$D702" RAINFOREST_G
 if [ "$RC702R" = 0 ]; then ok=$((ok+1)); echo "  ok   702 rede termina com hifens repetidos entre familia e verbo"
 else falhou=$((falhou+1)); echo "  FALHA 702 rede travou ou barrou com hifens repetidos (exit $RC702R; 124 = timeout)"; fi
 echo
+echo "== (#707) gh api, gh release e gh gist =="
+# Mesma caixa de areia da #702 (termo702 na lista, gh falso de visibilidade).
+# Cada forma da matriz do design sai 2 com GH_RESPONSE publico e 0 com privado.
+printf 'notas com termo702\n' > "$R702P/notas.md"
+printf '{"body":"termo702"}\n' > "$R702P/corpo.json"
+printf 'gist com termo702\n' > "$R702P/a.md"
+printf 'gist sem nada\n' > "$R702P/b.md"
+printf 'corpo com termo702\n' > "$R702P/corpo.md"
+node -e 'require("fs").writeFileSync(process.argv[1], Buffer.concat([Buffer.from([0xff,0xfe]), Buffer.from("corpo utf16 termo702\n","utf16le")]))' "$(esc "$R702P")/u16.md"
+printf 'corpo no home com termo702\n' > "$H702/x.md"
+par707() { # nome, cwd, command: publico sai 2, privado sai 0
+  confere702 "707 $1 (publico)" 2 "$PUB" Bash "$2" "$3"
+  confere702 "707 $1 (privado)" 0 "$PRIV" Bash "$2" "$3"
+}
+par707 "api -f" "$R702P" 'gh api repos/dono/x/issues/3/comments -f body=termo702'
+par707 "api --raw-field" "$R702P" 'gh api repos/dono/x/issues/3/comments --raw-field body=termo702'
+par707 "api -F" "$R702P" 'gh api repos/dono/x/issues/3/comments -F body=termo702'
+par707 "api --field" "$R702P" 'gh api repos/dono/x/issues/3/comments --field body=termo702'
+par707 "api -F @arquivo" "$R702P" 'gh api repos/dono/x/issues/3/comments -F body=@corpo.md'
+par707 "api --input" "$R702P" 'gh api repos/dono/x/issues --input corpo.json'
+par707 "api :owner/:repo pelo cwd" "$R702P" 'gh api -X PATCH repos/:owner/:repo/issues/3 -f body=termo702'
+# `{owner}` quebra o segmento no leitor de cwd (chave = grupo), que marca incerto: barra
+# mesmo no privado. Custo aceito no design (falha fechada); no publico sai 2.
+confere702 "707 api {owner}/{repo} no publico barra" 2 "$PUB" Bash "$R702P" 'gh api -X PATCH repos/{owner}/{repo}/issues/3 -f body=termo702'
+par707 "api -XPOST colado" "$R702P" 'gh api -XPOST repos/dono/x/issues -f title=termo702'
+par707 "api URL completa" "$R702P" 'gh api https://api.github.com/repos/dono/x/issues -f title=termo702'
+par707 "release create --notes" "$R702P" 'gh release create v1 --notes termo702'
+par707 "release create -n" "$R702P" 'gh release create v1 -n termo702'
+par707 "release create --notes-file" "$R702P" 'gh release create v1 --notes-file notas.md'
+par707 "release create -F" "$R702P" 'gh release create v1 -F notas.md'
+par707 "release create --title" "$R702P" 'gh release create v1 --title termo702'
+par707 "release create -t" "$R702P" 'gh release create v1 -t termo702'
+par707 "release create -p nao engole -n" "$R702P" 'gh release create v1 -p -n termo702'
+par707 "release create -d nao engole --notes" "$R702P" 'gh release create v1 -d --notes termo702'
+par707 "release edit --notes" "$R702P" 'gh release edit v1 --notes termo702'
+par707 "release edit -F" "$R702P" 'gh release edit v1 -F notas.md'
+par707 "release edit --title" "$R702P" 'gh release edit v1 --title termo702'
+par707 "release -R publico" "$R702P" 'gh release create v1 -R dono/x -n termo702'
+# Gist: o destino e o --public, nao o repositorio (GH_RESPONSE privado).
+confere702 "707 gist --public com arquivo barra" 2 "$PRIV" Bash "$R702P" 'gh gist create --public a.md'
+confere702 "707 gist -p -d barra" 2 "$PRIV" Bash "$R702P" 'gh gist create -p -d termo702 b.md'
+confere702 "707 gist secreto passa" 0 "$PUB" Bash "$R702P" 'gh gist create a.md'
+confere702 "707 gist -d sem --public passa" 0 "$PUB" Bash "$R702P" 'gh gist create -d termo702 b.md'
+confere702 "707 api gists public=true barra" 2 "$PRIV" Bash "$R702P" "gh api gists -f public=true -f 'files[a.md][content]=termo702'"
+confere702 "707 api gists sem public passa" 0 "$PUB" Bash "$R702P" "gh api gists -f 'files[a.md][content]=termo702'"
+# graphql: so mutation escreve; destino desconhecido barra com termo.
+confere702 "707 graphql mutation barra" 2 "$PRIV" Bash "$R702P" "gh api graphql -f query='mutation { addComment(input:{body:\"termo702\"}) { clientMutationId } }'"
+confere702 "707 graphql query de leitura passa" 0 "$PUB" Bash "$R702P" "gh api graphql -f query='query { search(query:\"termo702\", type:ISSUE, first:1) { issueCount } }'"
+# D4: BOM e til.
+confere702 "707 --body-file UTF-16LE com BOM barra" 2 "$PUB" Bash "$R702P" 'gh issue create --title t --body-file u16.md'
+confere702 "707 --body-file ~/x.md barra" 2 "$PUB" Bash "$R702P" 'gh issue create --title t --body-file ~/x.md'
+confere702 "707 --notes-file UTF-16LE com BOM barra" 2 "$PUB" Bash "$R702P" 'gh release create v1 --notes-file u16.md'
+# Leitura nao barra.
+confere702 "707 api GET passa" 0 "$PUB" Bash "$R702P" 'gh api repos/dono/x/issues'
+confere702 "707 api -X GET com campo passa" 0 "$PUB" Bash "$R702P" 'gh api -X GET search/issues -f q=termo702'
+# Revisão de segurança do 8cb061ed: placeholder misto, gist com corpo de arquivo
+# e flag curta com valor grudado.
+confere702 "707 api placeholder misto dono/:repo barra no privado" 2 "$PRIV" Bash "$R702P" 'gh api repos/dono/:repo/issues -f body=termo702'
+confere702 "707 api placeholder misto :owner/x barra no privado" 2 "$PRIV" Bash "$R702P" 'gh api repos/:owner/x/issues -f body=termo702'
+printf '{"public":true,"files":{"a.md":{"content":"termo702"}}}\n' > "$R702P/g.json"
+confere702 "707 api gists --input barra (public no arquivo)" 2 "$PRIV" Bash "$R702P" 'gh api gists --input g.json'
+confere702 "707 api gists -F @arquivo barra" 2 "$PRIV" Bash "$R702P" "gh api gists -F 'files[a.md][content]=@a.md'"
+par707 "api -f grudado" "$R702P" 'gh api repos/dono/x/issues -fbody=termo702'
+par707 "api -F @ grudado" "$R702P" 'gh api repos/dono/x/issues -Fbody=@corpo.md'
+# pflag desagrupa: -i booleana antes da flag de valor, e -f=valor perde o =.
+par707 "api -i agrupado com -f" "$R702P" 'gh api repos/dono/x/issues -ifbody=termo702'
+par707 "api -f=valor" "$R702P" 'gh api repos/dono/x/issues -f=body=termo702'
+par707 "api -iXPOST agrupado" "$R702P" 'gh api -iXPOST repos/dono/x/issues -f title=termo702'
+confere702 "707 api grupo com letra desconhecida barra (falha fechada)" 2 "$PRIV" Bash "$R702P" 'gh api repos/dono/x/issues -zfbody=termo702'
+confere702 "707 api -i sozinho de leitura passa" 0 "$PUB" Bash "$R702P" 'gh api -i repos/dono/x/issues'
+# pflag: flag de valor sem valor colado consome o proximo token, mesmo com -.
+par707 "api -p consome -XGET" "$R702P" 'gh api repos/dono/x/issues -f body=termo702 -p -XGET'
+par707 "api -p consome -iXGET" "$R702P" 'gh api repos/dono/x/issues -f body=termo702 -p -iXGET'
+par707 "api -q consome -XGET" "$R702P" 'gh api repos/dono/x/issues -f body=termo702 -q -XGET'
+par707 "api --jq consome --method=GET" "$R702P" 'gh api repos/dono/x/issues -f body=termo702 --jq --method=GET'
+par707 "api campo -X=GET nao e metodo" "$R702P" 'gh api repos/dono/x/issues -f -X=GET -f body=termo702'
+confere702 "707 api -H consome o token antes do endpoint" 0 "$PUB" Bash "$R702P" 'gh api -H accept:x repos/dono/x/issues'
+# Valor de campo com contrabarra nao vira metodo depois de tirar a contrabarra.
+par707 "api campo \\-X=GET nao e metodo" "$R702P" "gh api repos/dono/x/issues -f '\\-X=GET' -f body=termo702"
+confere702 "707 api graphql -F query=@arquivo barra (destino desconhecido)" 2 "$PRIV" Bash "$R702P" "gh api graphql -F query=@corpo.md"
+# Contrabarra fora de aspas some antes do gh ver o token; $'...' se decodifica.
+par707 "api \\-f fora de aspas" "$R702P" 'gh api repos/dono/x/issues \-f body=termo702'
+par707 "a\\pi esconde a familia" "$R702P" 'gh a\pi repos/dono/x/issues -f body=termo702'
+par707 "rel\\ease esconde a familia" "$R702P" 'gh rel\ease create v1 -n termo702'
+confere702 "707 graphql mut\\ation barra" 2 "$PRIV" Bash "$R702P" 'gh api graphql -f query=mut\ation{termo702}'
+confere702 "707 gist \\--public barra" 2 "$PRIV" Bash "$R702P" 'gh gist create \--public a.md'
+confere702 "707 gist \$'--public' barra" 2 "$PRIV" Bash "$R702P" "gh gist create \$'--public' a.md"
+confere702 "707 gist \$'\\x2dp' barra" 2 "$PRIV" Bash "$R702P" "gh gist create \$'\\x2dp' a.md"
+# $'...' no meio do token: segmento ilegivel, barra com termo (falha fechada).
+confere702 "707 gist --\$'public' barra" 2 "$PRIV" Bash "$R702P" "gh gist create --\$'public' a.md"
+confere702 "707 gist -\$'p' barra" 2 "$PRIV" Bash "$R702P" "gh gist create -\$'p' a.md"
+confere702 "707 a\$'p'i barra" 2 "$PRIV" Bash "$R702P" "gh a\$'p'i repos/dono/x/issues -f body=termo702"
+confere702 "707 rel\$'e'ase barra" 2 "$PRIV" Bash "$R702P" "gh rel\$'e'ase create v1 -n termo702"
+confere702 "707 ilegivel sem termo passa" 0 "$PUB" Bash "$R702P" "gh a\$'p'i repos/dono/x/issues -f body=ok"
+# Aspa escapada fora de aspas nao abre aspa (corte de palavra do bash).
+confere702 "707 aspa escapada nao esconde o --public" 2 "$PRIV" Bash "$R702P" "gh gist create \\' --public a.md \\'"
+# issue/pr e PowerShell seguem a leitura da base: caminho com contrabarra se le.
+confere702 "707 PowerShell issue --body-file .\\corpo.md barra" 2 "$PUB" PowerShell "$R702" 'gh issue create --title t --body-file .\corpo.md'
+confere702 "707 PowerShell pr comment -F .\\corpo.md barra" 2 "$PUB" PowerShell "$R702" 'gh pr comment 5 -F .\corpo.md'
+confere702 "707 Bash issue --body-file \".\\corpo.md\" barra" 2 "$PUB" Bash "$R702" 'gh issue create --title t --body-file ".\corpo.md"'
+confere702 "707 Bash issue --body-file '.\\corpo.md' barra" 2 "$PUB" Bash "$R702" "gh issue create --title t --body-file '.\\corpo.md'"
+confere702 "707 Bash pr comment -F \".\\corpo.md\" barra" 2 "$PUB" Bash "$R702" 'gh pr comment 5 -F ".\corpo.md"'
+confere702 "707 Bash issue --body-file .\\corpo.md sem aspas barra" 2 "$PUB" Bash "$R702" 'gh issue create --title t --body-file .\corpo.md'
+# Revisao 2: PowerShell nas familias novas le o caminho com contrabarra.
+confere702 "707 PowerShell release --notes-file .\\notas.md barra" 2 "$PUB" PowerShell "$R702P" 'gh release create v1 --notes-file .\notas.md'
+confere702 "707 PowerShell api -F body=@.\\corpo.md barra" 2 "$PUB" PowerShell "$R702P" 'gh api repos/dono/x/issues/3/comments -F body=@.\corpo.md'
+# Revisao 2: --public=false e secreto; flag curta agrupada se le letra a letra.
+confere702 "707 gist --public=false passa" 0 "$PUB" Bash "$R702P" 'gh gist create --public=false a.md'
+confere702 "707 gist -wp barra" 2 "$PRIV" Bash "$R702P" 'gh gist create -wp a.md'
+par707 "release -dF agrupado" "$R702P" 'gh release create v1 -dF notas.md'
+par707 "release -pF agrupado" "$R702P" 'gh release create v1 -pF notas.md'
+par707 "release -pn agrupado" "$R702P" 'gh release create v1 -pn termo702'
+confere702 "707 release view passa" 0 "$PUB" Bash "$R702P" 'gh release view v1'
+confere702 "707 api sem termo passa" 0 "$PUB" Bash "$R702P" 'gh api repos/dono/x/issues -f title=ok'
+echo
+echo "== (#726) gh api: destino no endpoint =="
+# D2 do portaria-publicacao: o nome da conta ou do repositorio de destino no endpoint nao e
+# texto publicado; o resto do caminho, a query string e os campos continuam conferidos.
+confere702 "726 orgs/<termo>/teams passa" 0 "$PUB" Bash "$R702P" 'gh api orgs/termo702/teams -X POST -f name=x -f privacy=closed'
+confere702 "726 users/<termo> passa" 0 "$PUB" Bash "$R702P" 'gh api users/termo702/x -X POST -f a=b'
+confere702 "726 repos/<termo>/x publico passa" 0 "$PUB" Bash "$R702P" 'gh api repos/termo702/x/issues -X POST -f title=ok'
+confere702 "726 campo de org com termo barra" 2 "$PRIV" Bash "$R702P" 'gh api orgs/termo702/teams -X POST -f description=termo702'
+# #761 (revisao-bimestral-dez, D12): convite e filiação a org não publicam texto. O e-mail se monta
+# aqui, com a arroba por printf, porque o próprio gate barra e-mail literal em arquivo versionado.
+EM761="fulano$(printf "@")termo702.com.br"
+confere702 "761-a convite de org por e-mail passa" 0 "$PUB" Bash "$R702P" "gh api -X POST orgs/termo702/invitations -f email=$EM761 -f role=direct_member"
+confere702 "761-b filiação a time passa" 0 "$PUB" Bash "$R702P" 'gh api -X PUT orgs/termo702/teams/t/memberships/login -f role=termo702'
+confere702 "761-b2 filiação à org passa" 0 "$PUB" Bash "$R702P" 'gh api -X PUT orgs/termo702/memberships/login -f role=termo702'
+confere702 "761-d segmento .. no login segue barrando" 2 "$PUB" Bash "$R702P" 'gh api -X PATCH orgs/x/memberships/.. -f description=termo702'
+confere702 "761-e segmento %2e%2e no login segue barrando" 2 "$PUB" Bash "$R702P" 'gh api -X PATCH orgs/x/memberships/%2e%2e -f description=termo702'
+confere702 "761-c endpoint de org fora dos três segue barrando" 2 "$PUB" Bash "$R702P" 'gh api -X POST orgs/termo702/invitations/x/teams -f description=termo702'
+confere702 "726 contents/<termo> no publico barra" 2 "$PUB" Bash "$R702P" 'gh api -X PUT repos/dono/x/contents/termo702.md -f message=ok -f content=eA=='
+confere702 "726 query string com termo barra" 2 "$PRIV" Bash "$R702P" "gh api 'orgs/x/teams?q=termo702' -X POST -f name=y"
+# Revisao 1: so o token do endpoint se neutraliza; corpo por pipe, <<< e echo > arquivo seguem conferidos.
+confere702 "726 corpo por pipe com orgs/<termo> barra" 2 "$PUB" Bash "$R702P" "printf '{\"title\":\"ver orgs/termo702/projects/1\"}' | gh api -X POST repos/dono/x/issues --input -"
+confere702 "726 corpo por <<< com users/<termo> barra" 2 "$PUB" Bash "$R702P" "gh api -X POST repos/dono/x/issues --input - <<< '{\"title\":\"users/termo702\"}'"
+confere702 "726 echo > arquivo com repos/<termo>/y barra" 2 "$PUB" Bash "$R702P" "echo 'repos/termo702/y' > b726.json && gh api -X POST repos/dono/x/issues --input b726.json"
+confere702 "726 corpo anterior igual ao endpoint barra" 2 "$PUB" Bash "$R702P" "printf 'orgs/termo702/teams' | gh api orgs/termo702/teams -X POST --input -"
+# Revisao 1, achado 2: so o inicio do endpoint; orgs/users/repos dentro de contents/ e nome de arquivo.
+confere702 "726 contents/docs/users/<termo> barra" 2 "$PUB" Bash "$R702P" 'gh api -X PUT repos/dono/x/contents/docs/users/termo702.md -f message=ok -f content=eA=='
+confere702 "726 contents/orgs/<termo>/README barra" 2 "$PUB" Bash "$R702P" 'gh api -X PUT repos/dono/x/contents/orgs/termo702/README.md -f message=ok -f content=eA=='
+confere702 "726 contents/a/repos/<termo>/b barra" 2 "$PUB" Bash "$R702P" 'gh api -X PUT repos/dono/x/contents/a/repos/termo702/b.md -f message=ok -f content=eA=='
+confere702 "726 URL completa de orgs/<termo> passa" 0 "$PUB" Bash "$R702P" 'gh api https://api.github.com/orgs/termo702/teams -X POST -f name=x'
+confere702 "726 /orgs/<termo> com barra inicial passa" 0 "$PUB" Bash "$R702P" 'gh api /orgs/termo702/teams -X POST -f name=x'
+# Revisao de seguranca do 8d599a1a: endpoint cuja forma crua difere do valor (aspa no meio,
+# contrabarra) nao se acha literal; a troca cairia no corpo igual. So token simples se neutraliza.
+confere702 "726 endpoint com aspa no meio e corpo igual barra" 2 "$PUB" Bash "$R702P" "printf 'orgs/termo702/teams' | gh api orgs/ter\"mo702\"/teams -X POST --input -"
+confere702 "726 endpoint com contrabarra e corpo igual barra" 2 "$PUB" Bash "$R702P" "printf 'orgs/termo702/teams' | gh api orgs/ter\\\\mo702/teams -X POST --input -"
+confere702 "726 endpoint entre aspas inteiro passa" 0 "$PUB" Bash "$R702P" "gh api 'orgs/termo702/teams' -X POST -f name=x"
+# Revisao 2: UMA contrabarra solta (no caso acima o valor guarda uma contrabarra; aqui o bash a tira).
+confere702 "726 endpoint com uma contrabarra e corpo igual barra" 2 "$PUB" Bash "$R702P" 'printf '"'"'orgs/termo702/teams'"'"' | gh api orgs/ter\mo702/teams -X POST --input -'
+confere702 "726 endpoint com uma contrabarra e corpo por <<< barra" 2 "$PUB" Bash "$R702P" 'gh api orgs/ter\mo702/teams -X POST --input - <<< '"'"'orgs/termo702/teams'"'"
+confere702 "726 endpoint depois de corpo sem termo por pipe passa" 0 "$PUB" Bash "$R702P" "printf 'x' | gh api orgs/termo702/teams -X POST --input -"
+# Revisao 3 (preexistente): o endpoint decodificado tambem se confere; o termo escondido por
+# contrabarra ou aspa no nome do arquivo publicado barra. O destino ofuscado continua passando.
+confere702 "726 contents com contrabarra no nome do arquivo barra" 2 "$PUB" Bash "$R702P" 'gh api -X PUT repos/dono/x/contents/ter\mo702.md -f message=ok -f content=eA=='
+confere702 "726 contents com aspa no meio do nome do arquivo barra" 2 "$PUB" Bash "$R702P" 'gh api -X PUT repos/dono/x/contents/ter"mo"702.md -f message=ok -f content=eA=='
+confere702 "726 org com contrabarra no destino passa" 0 "$PUB" Bash "$R702P" 'gh api orgs/ter\mo702/teams -X POST -f name=x'
+echo
+
+echo "== (#723) remoto público nomeado e push desligado =="
+R723="$RAIZ/fork723"
+git init -q "$R723"; git -C "$R723" config user.email t@t; git -C "$R723" config user.name t; git -C "$R723" config commit.gpgsign false
+echo "x" > "$R723/f.txt"; git -C "$R723" add f.txt; git -C "$R723" commit -qm x
+git -C "$R723" remote add origin "https://github.com/test/priv723.git"
+git -C "$R723" remote add upstream "https://github.com/test/pub723.git"
+P723=$(PAY_CWD="$(esc "$R723")" pay Write "$(esc "$R723/d.txt")" "contato: $JID_REAL")
+RESP723='{"test/priv723":"{\"isPrivate\":true}","test/pub723":"{\"isPrivate\":false}"}'
+roda723() { S723=$(printf '%s' "$P723" | env HOME="$RAIZ" RFM_ROOT="$SANDBOX_DATA" GH_RESPONSES="$RESP723" RAINFOREST_GH="node $SANDBOX_BIN/gh" GH_INVOCATIONS_FILE="$GH_INVOCATIONS" node "$GATE" 2>&1); RC723=$?; }
+roda723
+if [ "$RC723" = 2 ] && printf '%s' "$S723" | grep -qF "o remoto 'upstream' (test/pub723) é público"; then ok=$((ok+1)); echo "  ok   723 mensagem nomeia o upstream"
+else falhou=$((falhou+1)); echo "  FALHA 723 mensagem nomeia o upstream: exit $RC723"; printf '%s\n' "$S723" | grep -i "reposit" | head -3; fi
+git -C "$R723" remote set-url --push upstream no_push
+roda723
+if [ "$RC723" = 0 ]; then ok=$((ok+1)); echo "  ok   723 upstream com push no_push passa"
+else falhou=$((falhou+1)); echo "  FALHA 723 upstream com push no_push passa: exit $RC723"; fi
+git -C "$R723" remote set-url --push upstream "https://github.com/test/pub723.git"
+roda723
+if [ "$RC723" = 2 ]; then ok=$((ok+1)); echo "  ok   723 upstream com push para o público barra"
+else falhou=$((falhou+1)); echo "  FALHA 723 upstream com push para o público barra: exit $RC723"; fi
+# Revisao 1: push desligado nao abre a declaracao de privado (declaradaPrivada olha o fetch).
+R723D="$RAIZ/decl723"
+git init -q "$R723D"; git -C "$R723D" config user.email t@t; git -C "$R723D" config user.name t; git -C "$R723D" config commit.gpgsign false
+echo "x" > "$R723D/f.txt"; git -C "$R723D" add f.txt; git -C "$R723D" commit -qm x
+git -C "$R723D" remote add origin "https://github.com/test/pubdecl723.git"
+git -C "$R723D" remote set-url --push origin no_push
+mkdir -p "$R723D/.rainforest"; printf '{"visibilidade-repo":"privada"}\n' > "$R723D/.rainforest/config.json"
+P723D=$(PAY_CWD="$(esc "$R723D")" pay Write "$(esc "$R723D/d.md")" "nota sobre termo702")
+S723D=$(printf '%s' "$P723D" | env HOME="$H702" RFM_ROOT="$D702" RAINFOREST_GATE_SEM_REDE=1 node "$GATE" 2>&1); RC723D=$?
+if [ "$RC723D" = 2 ]; then ok=$((ok+1)); echo "  ok   723 push desligado nao abre a declaracao de privado"
+else falhou=$((falhou+1)); echo "  FALHA 723 push desligado nao abre a declaracao de privado: exit $RC723D"; printf '%s\n' "$S723D" | head -5; fi
+echo
+
+echo "== (#780) heredoc antes do gh =="
+# O mapa de cwd lia o corpo do heredoc como shell: parentese deixava o gh
+# incerto (barrava em repo privado sem perguntar ao gh) e aspa solta num
+# comentario levava o gh para a pasta errada (liberava termo em repo publico).
+R780="$RAIZ/r780"; mk702 "$R780" "https://github.com/dono/priv.git"
+git -C "$R780" worktree add -q "$R780-wt" -b wt780
+R780PUB="$RAIZ/r780pub"; mk702 "$R780PUB" "https://github.com/dono/publico780.git"
+RASC780="$RAIZ/rasc780"; mkdir -p "$RASC780"
+printf 'corpo com termo702 no meio\n' > "$RASC780/corpo.md"
+linhas780() { printf '%s\n' "$@"; }
+confere780() { # nome, exit esperado, GH_RESPONSES, cwd, command, [VAR=valor extra no env]
+  rm -f "$D702/cache-visibilidade-repo.json"
+  : > "$GH_INVOCATIONS"
+  local p s rc
+  p=$(pay702 Bash "$(esc "$4")" "$5")
+  s=$(printf '%s' "$p" | env -u GH_REPO HOME="$H702" RFM_ROOT="$D702" GH_RESPONSES="$3" GH_RESPONSE='{"isPrivate":false}' RAINFOREST_GH="$GH702" GH_INVOCATIONS_FILE="$GH_INVOCATIONS" ${6:+"$6"} node "$GATE" 2>&1); rc=$?
+  S780="$s"
+  if [ "$rc" = "$2" ]; then ok=$((ok+1)); echo "  ok   780 $1 (exit $rc)"
+  else falhou=$((falhou+1)); echo "  FALHA 780 $1: esperava $2, veio $rc"; echo "$s" | sed 's/^/         /' | head -12; fi
+}
+PRIV780='{"dono/priv":"{\"isPrivate\":true}"}'
+PUB780='{"dono/priv":"{\"isPrivate\":false}"}'
+GUARDA780='{"dono/priv":"{\"isPrivate\":true}","dono/publico780":"{\"isPrivate\":false}"}'
+W780="$(esc "$R780-wt")"; RA780="$(esc "$RASC780")"; P780="$(esc "$R780PUB")"
+GH780="gh pr edit 609 --title x --body-file $RA780/corpo.md"
+CMD780B=$(linhas780 "cd $RA780 && node - <<'PY'" "print(\"it's ok\")" "PY" "cd $W780 && $GH780")
+CMD780D=$(linhas780 "cd $RA780 && node - <<'PY'" "# don't" "PY" "cd $W780 && $GH780")
+CMD780C=$(linhas780 "cd $RA780 && node - <<'PY'" "p = 1" "PY" "cd $W780 && $GH780")
+
+confere780 "corpo print(it's) com gh privado passa" 0 "$PRIV780" "$R780" "$CMD780B"
+if grep -q '"repo","view","dono/priv"' "$GH_INVOCATIONS"; then ok=$((ok+1)); echo "  ok   780 o gh foi consultado"
+else falhou=$((falhou+1)); echo "  FALHA 780 o gh foi consultado: invocacoes: $(tr '\n' ' ' < "$GH_INVOCATIONS")"; fi
+confere780 "corpo print(it's) com gh publico barra" 2 "$PUB780" "$R780" "$CMD780B"
+if printf '%s' "$S780" | grep -q "público"; then ok=$((ok+1)); echo "  ok   780 mensagem do print(it's) publico diz publico"
+else falhou=$((falhou+1)); echo "  FALHA 780 mensagem do print(it's) publico nao diz publico"; fi
+confere780 "corpo # don't com destino publico barra" 2 "$PUB780" "$R780" "$CMD780D"
+confere780 "corpo p = 1 em privado passa" 0 "$PRIV780" "$R780" "$CMD780C"
+confere780 "guarda . /dev/stdin" 2 "$GUARDA780" "$R780" "$(linhas780 ". /dev/stdin <<'EOF'" "cd $P780" "EOF" "gh pr edit 1 --body-file $RA780/corpo.md")"
+confere780 "guarda source /dev/stdin" 2 "$GUARDA780" "$R780" "$(linhas780 "source /dev/stdin <<EOF" "cd $P780" "EOF" "gh pr edit 1 --body-file $RA780/corpo.md")"
+confere780 "guarda cat > t.sh e . t.sh" 2 "$GUARDA780" "$R780" "$(linhas780 "cat > $RA780/t.sh <<'EOF'" "cd $P780" "EOF" ". $RA780/t.sh && gh pr edit 1 --body-file $RA780/corpo.md")"
+confere780 "guarda bash <<" 2 "$GUARDA780" "$R780" "$(linhas780 "bash <<'EOF'" "cd $P780" "EOF" "gh pr edit 1 --body-file $RA780/corpo.md")"
+confere780 "gh citado em corpo de dado, repo privado, passa" 0 "$PRIV780" "$R780" "$(linhas780 "cat > $RA780/n.md <<'EOF'" "gh pr edit 1 --body termo702" "EOF" "echo ok")"
+# Emenda da revisao de seguranca do commit: corpo mascarado com cd, rodado no
+# shell atual por caminho que a mascara nao segue. A base barrava; o mapa
+# mascarado sozinho liberava.
+confere780 "guarda source de variavel com cd no corpo" 2 "$GUARDA780" "$R780" "$(linhas780 "cat > $RA780/t.sh <<'EOF'" "cd $P780" "EOF" "f=$RA780/t.sh; source \"\$f\" && gh pr edit 1 --body-file $RA780/corpo.md")"
+confere780 "guarda eval de cat com cd no corpo" 2 "$GUARDA780" "$R780" "$(linhas780 "cat > $RA780/t.sh <<'EOF'" "cd $P780" "EOF" "eval \"\$(cat $RA780/t.sh)\" && gh pr edit 1 --body-file $RA780/corpo.md")"
+confere780 "guarda source de variavel com \\cd no corpo" 2 "$GUARDA780" "$R780" "$(linhas780 "cat > $RA780/t.sh <<'EOF'" "\\cd $P780" "EOF" "f=$RA780/t.sh; source \"\$f\" && gh pr edit 1 --body-file $RA780/corpo.md")"
+# O `.` conta em qualquer posicao (falha fechada): o ponto como argumento, no
+# mesmo comando de um heredoc com parentese, soma o mapa cru e barra mesmo em
+# repo privado. Falso positivo declarado no design; contorno: separar o comando.
+confere780 "ponto como argumento com heredoc barra (falso positivo aceito)" 2 "$PRIV780" "$R780" "$(linhas780 "find . -name x" "cd $RA780 && node - <<'PY'" "print(f(1))" "PY" "cd $W780 && $GH780")"
+confere780 "guarda . de variavel com cd no corpo" 2 "$GUARDA780" "$R780" "$(linhas780 "cat > $RA780/t.sh <<'EOF'" "cd $P780" "EOF" "f=$RA780/t.sh; . \"\$f\" && gh pr edit 1 --body-file $RA780/corpo.md")"
+confere780 "guarda builtin . com cd no corpo" 2 "$GUARDA780" "$R780" "$(linhas780 "cat > $RA780/t.sh <<'EOF'" "cd $P780" "EOF" "f=$RA780/t.sh; builtin . \"\$f\" && gh pr edit 1 --body-file $RA780/corpo.md")"
+confere780 "guarda if . com cd no corpo" 2 "$GUARDA780" "$R780" "$(linhas780 "cat > $RA780/t.sh <<'EOF'" "cd $P780" "EOF" "f=$RA780/t.sh; if . \"\$f\"; then gh pr edit 1 --body-file $RA780/corpo.md; fi")"
+confere780 "corpo de dado com cd, sem source, repo privado, passa" 0 "$GUARDA780" "$R780" "$(linhas780 "cat > $RA780/n.md <<'EOF'" "cd $P780" "EOF" "cd $W780 && gh pr edit 1 --body-file $RA780/corpo.md")"
+# #737: script node gravado por heredoc, com gh citado no texto. O corpo e naoshell e
+# vira dado; foi o falso positivo que barrou a sessao que escreveu o plano da #737.
+confere780 "737 gh citado em script node gravado por heredoc passa" 0 "$PRIV780" "$R780" "$(linhas780 "cat > $RA780/e.cjs <<'EOF'" "const t = \"gh issue create --body termo702\"; f(1);" "EOF" "node $RA780/e.cjs")"
+# Revisao 4 do heredoc-inverter: heredoc unico analisado (o arquivo e executado) com
+# 13.000 linhas iguais. Cada linha vira segmento, e o gate somava todas as copias do
+# mesmo cwd: +13 s com 390 KB e falta de memoria acima (exit 134). Tem que decidir, e
+# depressa. Desde a D14 (revisao 5) o corpo passa do teto de corpo analisado (32 KB): o
+# gate barra antes de segmentar, com a mensagem que manda gravar o script com Write.
+# O comando tem 377 KB: vai pelo stdin, montado dentro do node (argumento desse tamanho
+# passa do limite de linha de comando do Windows e o payload chegava vazio ao gate).
+rm -f "$D702/cache-visibilidade-repo.json"
+R737=$(env -u GH_REPO HOME="$H702" RFM_ROOT="$D702" GH_RESPONSES="$PRIV780" GH_RESPONSE='{"isPrivate":false}' RAINFOREST_GH="$GH702" GH_INVOCATIONS_FILE="$GH_INVOCATIONS" node -e '
+const { spawnSync } = require("child_process");
+const [gate, cwd, rasc] = process.argv.slice(1);
+const cmd = "cat > " + rasc + "/t.sh <<'"'"'EOF'"'"'\n" + "echo linha de texto repetida\n".repeat(13000) + "gh issue close 7\nEOF\nbash " + rasc + "/t.sh";
+const p = JSON.stringify({ cwd, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: cmd } });
+const t0 = Date.now();
+const r = spawnSync(process.execPath, [gate], { input: p, encoding: "utf8", windowsHide: true, timeout: 120000, maxBuffer: 1 << 26 });
+console.log((r.status === null ? "sinal" : r.status) + " " + (Date.now() - t0) + " " + p.length);
+' "$GATE" "$R780" "$RASC780")
+set -- $R737
+if [ "$1" = "2" ] && [ "${2:-999999}" -le 20000 ] && [ "${3:-0}" -gt 370000 ]; then ok=$((ok+1)); echo "  ok   780 737 heredoc unico analisado de 13.000 linhas iguais barra no teto (D14): exit $1 em $2 ms (payload $3 B, teto 20 s)"
+else falhou=$((falhou+1)); echo "  FALHA 780 737 heredoc unico analisado de 13.000 linhas iguais: exit ${1:-?} em ${2:-?} ms, payload ${3:-?} B (esperado exit 2 do teto da D14 em ate 20 s, payload acima de 370 KB)"; fi
+echo
+
+echo "== (#780) mensagem diz o que o gate concluiu =="
+tem780() { # nome, texto que S780 tem de conter
+  if printf '%s' "$S780" | grep -qF -- "$2"; then ok=$((ok+1)); echo "  ok   780 mensagem $1"
+  else falhou=$((falhou+1)); echo "  FALHA 780 mensagem $1: sem '$2'"; printf '%s\n' "$S780" | sed 's/^/         /' | head -12; fi
+}
+GHD780="gh pr edit 1 --body-file $RA780/corpo.md"
+confere780 "incerto barra" 2 '{}' "$R780" "cd \"\$D\" && $GHD780"
+tem780 "incerto tem o bloco" "Como o gate concluiu"
+tem780 "incerto nomeia a pasta" "pasta $(esc "$R780"): incerta"
+tem780 "incerto diz nao consultado" "não foi consultado"
+confere780 "gh com exit 1 barra" 2 '{}' "$R780" "$GHD780" GH_EXIT_CODE=1
+tem780 "gh com exit 1 nomeia o repo e o exit" "(dono/priv): o 'gh repo view' saiu com exit 1"
+confere780 "rede desligada barra" 2 '{}' "$R780" "$GHD780" RAINFOREST_GATE_SEM_REDE=1
+tem780 "rede desligada" "RAINFOREST_GATE_SEM_REDE=1, a rede está desligada"
+confere780 "publico barra" 2 "$PUB780" "$R780" "$GHD780"
+tem780 "publico continua na razao" "público (apurado por 'gh repo view')"
+tem780 "publico nomeia o repo" "(dono/priv): público, apurado por 'gh repo view'"
+R780L="$RAIZ/r780local"
+git init -q "$R780L"; git -C "$R780L" config user.email t@t; git -C "$R780L" config user.name t; git -C "$R780L" config commit.gpgsign false
+echo x > "$R780L/f.txt"; git -C "$R780L" add f.txt; git -C "$R780L" commit -qm x
+P780L=$(PAY_CWD="$(esc "$R780L")" pay Write "$(esc "$R780L/d.md")" "nota sobre termo702")
+S780=$(printf '%s' "$P780L" | env -u GH_REPO HOME="$H702" RFM_ROOT="$D702" RAINFOREST_GH="$GH702" GH_INVOCATIONS_FILE="$GH_INVOCATIONS" node "$GATE" 2>&1); RC780L=$?
+if [ "$RC780L" = 2 ]; then ok=$((ok+1)); echo "  ok   780 Write sem remoto GitHub barra (exit 2)"
+else falhou=$((falhou+1)); echo "  FALHA 780 Write sem remoto GitHub barra: exit $RC780L"; fi
+tem780 "Write tem o bloco" "Como o gate concluiu"
+# O gitTop vem do git, que no runner do CI expande o nome 8.3 (RUNNER~1) do temp.
+TOP780L=$(git -C "$R780L" rev-parse --show-toplevel)
+tem780 "Write nomeia o gitTop sem remoto" "repositório $TOP780L: desconhecido — sem remoto do GitHub"
+tem780 "Write mantem a sugestao" "visibilidade-repo"
+# Caminho do gh perdido (a aspa impar some com o gh da segmentacao): a rede tambem diz o que concluiu.
+confere780 "gh perdido barra" 2 "$GUARDA780" "$R780" "cd $P780; echo it\\'s; gh pr edit 1 --body-file $RA780/corpo.md"
+tem780 "gh perdido tem o bloco" "Como o gate concluiu"
+tem780 "gh perdido nomeia a pasta incerta" "pasta $(esc "$R780"): incerta"
+echo
+
 echo "== resultado: $ok ok, $falhou falha(s) =="
 [ "$falhou" = 0 ]

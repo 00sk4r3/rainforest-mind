@@ -739,7 +739,9 @@ fi
 # 2026-09-23: 5899 -> 5896 — a regra 10 trocou "viraram declaracao" por "sao declaracao" (prompt-audit: frase relativa a migracao no nucleo injetado). Folga da 22.1 sobe para ~19 B.
 # 2026-09-24: 5896 -> 5914 — a regra 10 ganhou "barram so a 11 ... e a folha: nao despacha" mais "ListAgents fecha rodada parando a sobra" (fluxo 2026-09-24-revisor-folha, tarefa 5, D2/D3: agente despachado e folha, fechamento de rodada por ListAgents), corrigindo tambem "so a regra 11 barra" -- falso apos a tarefa 2, que fez a portaria negar Agent com agent_id presente. Pagou quase tudo por SUBTRACAO no proprio texto: "quem edita usa isolation..." perdeu o sujeito redundante, "entram no log, nao no portao — e nao ha frase digitada por sessao" virou "so log, nao portao, sem frase digitada por sessao" (travessao por virgula). Folga sobre NUCLEOS_MAX_BYTES: 86 B; a folga que vale e' a da 22.1, que caiu para 8 B (sobra 708 B, piso 700 B) -- praticamente esgotada, proxima regra que crescer aqui tem de cortar em outro lugar do nucleo.
 # 2026-10-08: 6022 -> 5922 — a regra 10 ganhou a exceção do #430 ("agente que escreve, fora do estágio dele e sem leve, é barrado", +108 B) sem atualizar este contrato, que ficou em 5914 e reprovou D7, a 22.1 e a catraca de 6000. Pagou por SUBTRACAO no proprio texto: "Barram só a 11 ... e a folha: não despacha. Manifesto e estágio são declaração: só log, não portão" virou "Barram a 11 ... e a folha. ... Fora isso, manifesto e estágio são declaração" (a ressalva "só log, não portão" saiu, porque contradizia a exceção); "despachar sai mais caro que fazer, e a janela principal pensa" virou "fazer é mais barato"; "dele" e "(#430)" saíram do núcleo (o #430 segue em references/regra-10-portaria.md). Folga sobre NUCLEOS_MAX_BYTES: 78 B; a folga que vale e' a da 22.1: sobra 700 B, exatamente o piso -- sem folga nenhuma, proxima regra que crescer aqui tem de cortar em outro lugar do nucleo.
-NUCLEO_ESPERADO=5922
+# 2026-12-18: 5922 -> 5921 — a regra 1 ganhou a precedência do formato do CLAUDE.md (#793 item 2, +69 B) pagando por SUBTRACAO no proprio texto: ", na ordem, e no **fim** do turno" saiu do corpo (o titulo ja diz), "no maximo uma" virou "so uma", "entrega a avaliacao e para" virou "avalia e para", "a partir do 1" saiu. Folga sobre NUCLEOS_MAX_BYTES: 79 B; a da 22.1 sobe para 1 B (sobra 701 B, piso 700 B).
+# 2026-12-21: 5921 -> 5918 — a regra 10 passou a contar chamadas ("ou **8+ chamadas** (ler e buscar contam)", +42 B) pagando por SUBTRACAO no proprio texto: "abaixo disso" virou "abaixo" e "(com trilho de fluxo e `aviso-fluxo`)" saiu (ja esta em references/regra-10-portaria.md). Folga sobre NUCLEOS_MAX_BYTES: 82 B; a da 22.1 sobe para 4 B (sobra 704 B, piso 700 B).
+NUCLEO_ESPERADO=5918
 if [ "$NUCLEO_BYTES_REAL" = "$NUCLEO_ESPERADO" ]; then
   ok=$((ok+1)); echo "  ok    D7: nucleo emitido mede exatamente $NUCLEO_BYTES_REAL B (contrato: $NUCLEO_ESPERADO B)"
 else
@@ -2944,6 +2946,35 @@ else
   fi
 fi
 rm -f "$RAIZ_POSIX/lib-mut-rodape.cjs"
+
+echo
+echo
+echo "23. TETO DUPLO — limitar e limitarBytes dizem quantos ficaram de fora"
+# O aviso de corte tem de NOMEAR quanto saiu, e o total tem de caber no teto. Lib real,
+# dois textos de tamanho conhecido: 5.000 caracteres com teto 1.000 (saem 4.000) e
+# 20.000 bytes com teto 3.000 (N = 20000 menos os bytes do trecho mantido).
+cat > "$RAIZ_POSIX/driver-limitar.cjs" <<'EOF'
+const lib = require(process.env.LIB_PATH);
+const c = lib.limitar('a'.repeat(5000), 1000, 'FOCO.md');
+const b = lib.limitarBytes('a'.repeat(20000), 3000, 'FOCO.md');
+const mantido = b.slice(0, b.indexOf('\n\n['));
+const nB = 20000 - Buffer.byteLength(mantido, 'utf8');
+process.stdout.write(JSON.stringify({
+  caracteres: c.includes('ficaram de fora 4000 de 5000'),
+  bytes: b.includes(`ficaram de fora ${nB} de 20000`) && Buffer.byteLength(b, 'utf8') <= 3000,
+}));
+EOF
+R23="$(LIB_PATH="$LIB" node "$RAIZ_POSIX/driver-limitar.cjs" 2>&1)"
+if echo "$R23" | grep -qF '"caracteres":true'; then
+  ok=$((ok+1)); echo "  ok    limitar diz quantos caracteres ficaram de fora"
+else
+  falhou=$((falhou+1)); echo "  FALHA limitar diz quantos caracteres ficaram de fora — saida: $R23"
+fi
+if echo "$R23" | grep -qF '"bytes":true'; then
+  ok=$((ok+1)); echo "  ok    limitarBytes diz quantos bytes ficaram de fora e cabe no teto"
+else
+  falhou=$((falhou+1)); echo "  FALHA limitarBytes diz quantos bytes ficaram de fora e cabe no teto — saida: $R23"
+fi
 
 echo
 echo "-----------------------------------------"

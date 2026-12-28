@@ -38,7 +38,7 @@
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { caminhoExecutavel } = require("./lib/resolver-executavel.cjs");
+const { caminhoExecutavel, gitDeHook } = require("./lib/resolver-executavel.cjs");
 const { resolverRaiz } = require("./lib/raiz.cjs");
 const { temMarcadorNoConteudo } = require("./lib/marcador-dados.cjs");
 
@@ -97,6 +97,49 @@ function gravarCache(cache) {
 // decidir e para escrever a mensagem -- e sem isto o `gh` seria invocado duas
 // vezes na mesma gravacao.
 const visibilidadeMemorizada = new Map();
+// #723: os remotos que fizeram a visibilidade sair "publica", para a mensagem nomeá-los.
+// Chave `gitTop`, valor `[{ nome, ownerRepo }]`, uma entrada por remoto.
+const publicosMemorizados = new Map();
+// #780 (D4): o porquê da visibilidade de cada `owner/repo` (resposta do `gh`,
+// cache ou falha), para a mensagem dizer o que o gate concluiu.
+const motivosDeRepo = new Map();
+
+function motivoDaFalhaDoGh(e) {
+  if (e && e.code === "ENOENT") return "o 'gh' não foi encontrado";
+  if (e && (e.code === "ETIMEDOUT" || e.signal)) return "o 'gh repo view' não respondeu em 10 s";
+  if (e && typeof e.status === "number") return `o 'gh repo view' saiu com exit ${e.status}`;
+  return "a resposta do 'gh repo view' não é JSON legível";
+}
+
+const LINHA_SEM_REDE = "desconhecido — RAINFOREST_GATE_SEM_REDE=1, a rede está desligada e o 'gh' não foi consultado";
+
+/** Uma linha por `owner/repo` do repositório `gitTop`, dizendo o que o gate concluiu e por quê. */
+function explicarRepo(gitTop) {
+  if (process.env.RAINFOREST_GATE_SEM_REDE === "1") return [`repositório ${gitTop}: ${LINHA_SEM_REDE}`];
+  const repos = remotosDoGitHub(gitTop);
+  if (repos.length === 0) return [`repositório ${gitTop}: desconhecido — sem remoto do GitHub (URL de push), o 'gh' não tem a quem perguntar`];
+  return repos.map(({ ownerRepo, remotos }) => `repositório ${gitTop}, remoto ${remotos.join(", ")} (${ownerRepo}): ${motivosDeRepo.get(ownerRepo) || "não consultado"}`);
+}
+
+/** As linhas do bloco "Como o gate concluiu" para um destino de `gh`. */
+function explicarDestino(d) {
+  if (d.fixa) return ["gist com --public: destino público por definição"];
+  if (d.repo === "?") return ["repositório de --repo, GH_REPO ou URL que o gate não lê (variável ou forma desconhecida): desconhecido"];
+  if (d.repo && process.env.RAINFOREST_GATE_SEM_REDE === "1") return [`${d.repo}: ${LINHA_SEM_REDE}`];
+  if (d.repo) return [`${d.repo}: ${motivosDeRepo.get(d.repo) || "não consultado"}`];
+  if (d.incerto) return [`pasta ${d.cwd}: incerta — o comando muda de diretório num trecho que o gate não acompanha, e o 'gh' não foi consultado`];
+  const gitTop = git(d.cwd, ["rev-parse", "--show-toplevel"]);
+  if (!gitTop) return [`pasta ${d.cwd}: não é repositório git, o 'gh' não teria destino`];
+  const linhas = explicarRepo(gitTop);
+  if (declaradaPrivada(gitTop)) linhas.push(`repositório ${gitTop}: declarado privado em .rainforest/config.json (só os termos da lista privada saem)`);
+  return linhas;
+}
+
+function blocoConclusao(linhas) {
+  const unicas = [...new Set(linhas)];
+  if (unicas.length === 0) return "";
+  return "\n\nComo o gate concluiu:\n" + unicas.map((l) => "  - " + l).join("\n") + "\n";
+}
 
 /**
  * Visibilidade do remoto de destino: "privada", "publica" ou "desconhecida".
@@ -141,35 +184,59 @@ function visibilidadeDoRepo(gitTop) {
  * consultava o repositorio errado, o segredo entrava no commit, e
  * `git push fork main` publicava. Branch nova sem upstream e o caso comum, nao
  * o raro. Falha fechada: basta um remoto publico para bloquear.
+ *
+ * #723: conta a URL de PUSH (`get-url --push --all`). Remoto com push desligado
+ * (`no_push`) ou apontando para fora do GitHub nao esta ao alcance de um push, e
+ * nao conta; o de fetch sozinho nao publica. Sem nenhuma URL de push do GitHub,
+ * a visibilidade fica "desconhecida" e barra como antes.
  */
-function repositoriosDoGitHub(gitTop) {
+function remotosDoGitHub(gitTop, { tambemFetch = false } = {}) {
   const nomes = (git(gitTop, ["remote"]) || "").split(/\r?\n/).map((n) => n.trim()).filter(Boolean);
   const achados = [];
   for (const nome of nomes) {
-    const url = git(gitTop, ["remote", "get-url", nome]);
-    if (!url) continue;
-    // `ssh://` aceita porta (`:22`, `:443`) e o host `ssh.github.com` (SSH pela 443).
-    const m = url.match(/(?:https:\/\/(?:[^@/\s]+@)?(?:www\.)?github\.com[:/]|ssh:\/\/git@(?:ssh\.|www\.)?github\.com(?::\d+)?\/|git@(?:www\.)?github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?$/);
-    if (!m) continue;
-    const ownerRepo = `${m[1]}/${m[2]}`;
-    if (!achados.includes(ownerRepo)) achados.push(ownerRepo);
+    const urls = (git(gitTop, ["remote", "get-url", "--push", "--all", nome]) || "").split(/\r?\n/).map((u) => u.trim()).filter(Boolean);
+    // Revisão 1 da zerar-issues-16: quem pergunta "há remoto GitHub?" para aceitar ou não a
+    // declaração de privado (`declaradaPrivada`) olha também o fetch. Sem isto, desligar o push
+    // liberava o termo pela declaração, e nenhum gate confere o `git push` depois.
+    if (tambemFetch) urls.push(...(git(gitTop, ["remote", "get-url", "--all", nome]) || "").split(/\r?\n/).map((u) => u.trim()).filter(Boolean));
+    for (const url of urls) {
+      // `ssh://` aceita porta (`:22`, `:443`) e o host `ssh.github.com` (SSH pela 443).
+      const m = url.match(/(?:https:\/\/(?:[^@/\s]+@)?(?:www\.)?github\.com[:/]|ssh:\/\/git@(?:ssh\.|www\.)?github\.com(?::\d+)?\/|git@(?:www\.)?github\.com:)([\w.-]+)\/([\w.-]+?)(?:\.git)?$/);
+      if (!m) continue;
+      const ownerRepo = `${m[1]}/${m[2]}`;
+      let a = achados.find((x) => x.ownerRepo === ownerRepo);
+      if (!a) achados.push(a = { ownerRepo, remotos: [] });
+      if (!a.remotos.includes(nome)) a.remotos.push(nome);
+    }
   }
   return achados;
+}
+
+/** `owner/repo` de todos os remotos do GitHub, sem repetir (ver `remotosDoGitHub`). */
+function repositoriosDoGitHub(gitTop) {
+  return remotosDoGitHub(gitTop).map((a) => a.ownerRepo);
 }
 
 function calcularVisibilidade(gitTop) {
   if (process.env.RAINFOREST_GATE_SEM_REDE === "1") return "desconhecida";
 
-  const repos = repositoriosDoGitHub(gitTop);
+  const repos = remotosDoGitHub(gitTop);
   if (repos.length === 0) return "desconhecida";
 
   // So libera quando TODOS sao privados. Um publico basta para bloquear, e um
   // desconhecido tambem -- a mesma falha fechada que o resto deste gate usa.
+  // #723: percorre todos, sem sair no primeiro publico, para a mensagem nomear
+  // cada remoto publico (o `gh` so roda aqui quando ja houve achado).
   let veredito = "privada";
-  for (const ownerRepo of repos) {
+  const publicos = [];
+  for (const { ownerRepo, remotos } of repos) {
     const v = visibilidadeDeUmRepo(ownerRepo);
-    if (v === "publica") return "publica";
+    if (v === "publica") for (const nome of remotos) publicos.push({ nome, ownerRepo });
     if (v === "desconhecida") veredito = "desconhecida";
+  }
+  if (publicos.length > 0) {
+    publicosMemorizados.set(gitTop, publicos);
+    return "publica";
   }
   return veredito;
 }
@@ -212,6 +279,7 @@ function visibilidadeDeUmRepo(ownerRepo) {
       && guardado.em <= agora
       && agora - guardado.em < CACHE_VISIBILIDADE_TTL_MS
       && guardado.visibilidade === "publica") {
+    motivosDeRepo.set(ownerRepo, "público, pelo cache de 'gh repo view'");
     return "publica";
   }
 
@@ -231,10 +299,15 @@ function visibilidadeDeUmRepo(ownerRepo) {
     const j = JSON.parse(saida);
     if (j && j.isPrivate === true) visibilidade = "privada";
     else if (j && j.isPrivate === false) visibilidade = "publica";
-  } catch {
+  } catch (e) {
+    motivosDeRepo.set(ownerRepo, motivoDaFalhaDoGh(e));
     return "desconhecida"; // nao cacheia: ver docblock
   }
-  if (visibilidade === "desconhecida") return "desconhecida";
+  if (visibilidade === "desconhecida") {
+    motivosDeRepo.set(ownerRepo, "a resposta do 'gh repo view' não traz isPrivate");
+    return "desconhecida";
+  }
+  motivosDeRepo.set(ownerRepo, visibilidade === "privada" ? "privado, apurado por 'gh repo view'" : "público, apurado por 'gh repo view'");
 
   if (visibilidade === "publica") {
     cache[ownerRepo] = { visibilidade, em: Date.now() };
@@ -244,27 +317,15 @@ function visibilidadeDeUmRepo(ownerRepo) {
 }
 
 function git(dir, args) {
-  try {
-    return execFileSync(caminhoExecutavel("git"), ["-C", dir, ...args], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-  } catch {
-    return null;
-  }
+  const saida = gitDeHook(dir, args);
+  return saida === null ? null : saida.trim();
 }
 
 /**
  * Tenta rodar git check-ignore no arquivo. Se não está ignorado, retorna false.
  */
 function estaGitignorado(dir, arquivo) {
-  try {
-    execFileSync(caminhoExecutavel("git"), ["-C", dir, "check-ignore", arquivo], {
-      stdio: "ignore",
-    });
-    return true; // arquivo está ignorado (exit 0 de check-ignore)
-  } catch {
-    return false; // arquivo NÃO está ignorado (exit 1 de check-ignore)
-  }
+  return gitDeHook(dir, ["check-ignore", arquivo]) !== null;
 }
 
 /**
@@ -437,7 +498,7 @@ function soIntroduzidos(achados, textoNovo, textoAntigo) {
 /**
  * Formata a mensagem de bloqueio com os achados.
  */
-function mensagemBloqueio(achados, arquivo, ehSubagente, visibilidade, temRemotoGitHub) {
+function mensagemBloqueio(achados, arquivo, ehSubagente, visibilidade, temRemotoGitHub, gitTop) {
   let msg = `BLOQUEADO pelo gate de publicação do rainforest-mind.\n\n` +
     `Arquivo: ${arquivo}\n` +
     `Razão: este arquivo é versionado (rastreado por git) e contém dados sensíveis.\n\n` +
@@ -450,10 +511,16 @@ function mensagemBloqueio(achados, arquivo, ehSubagente, visibilidade, temRemoto
   }
 
   let msgVisibilidade = "";
-  if (visibilidade === "publica") {
+  const publicos = (gitTop && publicosMemorizados.get(gitTop)) || [];
+  if (visibilidade === "publica" && publicos.length > 0) {
+    // #723: nomeia o remoto público, que pode não ser o do repositório em que se trabalha.
+    msgVisibilidade = `\n\nRepositório: visibilidade pública, apurada por 'gh repo view': ` +
+      publicos.map((p) => `o remoto '${p.nome}' (${p.ownerRepo}) é público`).join("; ") + `. `;
+  } else if (visibilidade === "publica") {
     msgVisibilidade = `\n\nRepositório: visibilidade pública, apurada por 'gh repo view'. `;
   } else if (visibilidade === "desconhecida") {
-    msgVisibilidade = `\n\nRepositório: visibilidade desconhecida — bloqueado por precaução. `;
+    // #780 (D5): diz o que o gate concluiu, em vez da linha fixa de precaução.
+    msgVisibilidade = `\n\nRepositório: visibilidade desconhecida.` + blocoConclusao(gitTop ? explicarRepo(gitTop) : []);
     // Com remoto GitHub a declaracao nao vale (declaradaPrivada), entao nao se sugere.
     if (!ehSubagente && !temRemotoGitHub) {
       msgVisibilidade += `Repositório privado fora do GitHub? Declare \`"visibilidade-repo": "privada"\` em ` +
@@ -507,7 +574,7 @@ function declaradaPrivada(gitTop) {
     // todo repositorio sem resposta do `gh`, e a declaracao e por repositorio (D22).
     // E so para remoto FORA do GitHub: com remoto GitHub, `desconhecida` e o `gh`
     // fora do ar, e a declaracao liberaria termo privado num repo que pode ser publico.
-    if (repositoriosDoGitHub(gitTop).length > 0) return false;
+    if (remotosDoGitHub(gitTop, { tambemFetch: true }).length > 0) return false;
     const r = require("./lib/config.cjs").resolverConfig({ projeto: gitTop });
     return r.valores["visibilidade-repo"] === "privada" && String(r.origem["visibilidade-repo"]).startsWith("projeto");
   } catch { return false; }
@@ -522,7 +589,7 @@ function bloqueia(achados, arquivo, agente, gitTop, preambulo) {
   // chamador CONTINUA: sair aqui deixaria os seguintes sem exame.
   if (achados.length === 0) return;
   if (preambulo) process.stderr.write(preambulo);
-  process.stderr.write(mensagemBloqueio(achados, arquivo, ehSubagente, visibilidade, repositoriosDoGitHub(gitTop).length > 0));
+  process.stderr.write(mensagemBloqueio(achados, arquivo, ehSubagente, visibilidade, remotosDoGitHub(gitTop, { tambemFetch: true }).length > 0, gitTop));
   process.exit(2);
 }
 
@@ -566,7 +633,8 @@ function paiJaPublicado(dir, sha) {
   // o merge seguinte tratava o segredo como "já publicado". Nenhum gate deste
   // lote olha `remote add` ou `push`, então essa era uma porta de uma linha.
   const remoto = remotoDeDestino(dir);
-  const r = git(dir, ["branch", "-r", "--contains", sha, "--list", `${remoto}/*`]);
+  // `for-each-ref`, e não `git branch`: este obedece ao `branch.sort` da config, que pode rodar programa.
+  const r = git(dir, ["for-each-ref", `--contains=${sha}`, "--format=%(refname)", `refs/remotes/${remoto}`]);
   return !!(r && r.trim());
 }
 
@@ -641,6 +709,21 @@ function achadoJaEstaNoPai(dir, nome, a, conteudo) {
 }
 
 /**
+ * O git não entregou o que o commit leva, e sem ler não dá para dizer que está limpo. O caso
+ * conhecido é o clone parcial com objeto faltando: o gate não busca, porque a busca roda programa
+ * da config do repositório.
+ */
+function bloqueiaSemLeitura(dir, oQue) {
+  if (visibilidadeDoRepo(dir) === "privada") process.exit(0);
+  process.stderr.write(
+    `GATE DE PUBLICACAO: o git nao entregou ${oQue} em '${dir}', e o commit nao foi conferido.\n` +
+    `Confira com \`git status\` e \`git fsck\`. Em clone parcial, baixe os objetos que faltam com\n` +
+    `\`git fetch --refetch --no-filter\` e repita o commit.\n`
+  );
+  process.exit(2);
+}
+
+/**
  * O que ESTE commit levaria, e o conteúdo exato que iria para o objeto.
  *
  * A distinção índice-vs-worktree não é preciosismo: `git commit` leva o que
@@ -651,13 +734,16 @@ function achadoJaEstaNoPai(dir, nome, a, conteudo) {
  */
 function arquivosQueVaoParaOCommit(dir, cmd) {
   const levaWorktree = RE_COMMIT_TUDO.test(cmd);
-  const lista = git(dir, ["diff", "--cached", "--name-only", "--diff-filter=ACMR"]);
-  const nomes = new Set((lista || "").split("\n").map((s) => s.trim()).filter(Boolean));
-
-  if (levaWorktree) {
-    const modificados = git(dir, ["diff", "--name-only", "--diff-filter=ACMR"]);
-    for (const n of (modificados || "").split("\n").map((s) => s.trim()).filter(Boolean)) nomes.add(n);
-  }
+  // `-z`: nome com acento sai citado sem ele, e o `git show` abaixo não o acha. `--no-renames`:
+  // procurar renomeado lê o conteúdo de objetos, que um clone parcial pode não ter. Submódulo fica
+  // fora porque é um ponteiro, sem conteúdo a conferir.
+  const listar = (...onde) => {
+    const saida = gitDeHook(dir, ["diff", ...onde, "--name-only", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=ACMR"]);
+    if (saida === null) bloqueiaSemLeitura(dir, "a lista de arquivos do commit");
+    return saida.split("\0").filter(Boolean);
+  };
+  const nomes = new Set(listar("--cached"));
+  if (levaWorktree) for (const n of listar()) nomes.add(n);
 
   const saida = [];
   for (const nome of nomes) {
@@ -668,6 +754,7 @@ function arquivosQueVaoParaOCommit(dir, cmd) {
       // `git show :<caminho>` devolve o conteúdo do ÍNDICE, que é o que o commit
       // vai gravar. Não é o mesmo que ler o arquivo do disco.
       conteudo = git(dir, ["show", `:${nome}`]);
+      if (conteudo === null) bloqueiaSemLeitura(dir, nome);
     }
     if (conteudo === null) continue;
     // Binário não passa por regex de telefone sem gerar ruído; o \0 é o teste
@@ -676,6 +763,18 @@ function arquivosQueVaoParaOCommit(dir, cmd) {
     saida.push({ nome, conteudo });
   }
   return saida;
+}
+
+/**
+ * O filtro da config fica desligado na medição, então arquivo de LFS com só a data mexida entra na
+ * lista do `-a` sem ir para o commit. Quem é barrado por isso precisa saber como sair.
+ */
+function avisoDeFiltro(dir, nome) {
+  const partes = (gitDeHook(dir, ["check-attr", "-z", "filter", "--", nome]) || "").split("\0");
+  const filtro = partes[2];
+  if (!filtro || filtro === "unspecified" || filtro === "unset") return "";
+  return `\nO arquivo passa por um filtro do git (LFS, por exemplo). Se voce nao mexeu nele, so a\n` +
+    `data mudou: rode \`git status\`, que atualiza o indice, e repita o commit.\n`;
 }
 
 /**
@@ -726,7 +825,8 @@ function conferirCommit(ev, cwdDoEvento, agente) {
         bloqueia(achadosAbloquear, absoluto, agente, gitTop,
           `\nEste conteudo entraria no COMMIT, e o gate de escrita nao o viu —\n` +
           `ele cobre Write/Edit, e este arquivo pode ter sido escrito por script\n` +
-          `(node, sed, heredoc). Issue #165.\n`
+          `(node, sed, heredoc). Issue #165.\n` +
+          (RE_COMMIT_TUDO.test(cmd) ? avisoDeFiltro(gitTop, nome) : "")
         );
       }
     }
@@ -754,7 +854,243 @@ function conferirCommit(ev, cwdDoEvento, agente) {
 const VERBOS_GH_TEXTO = {
   issue: new Set(["create", "comment", "edit", "close", "reopen"]),
   pr: new Set(["create", "comment", "edit", "review", "merge", "close", "reopen"]),
+  // #707 (D2, D3): notas e título de release, e gist (público só com --public).
+  release: new Set(["create", "edit"]),
+  gist: new Set(["create"]),
 };
+
+/**
+ * #707 (D2, D3): flags curtas de VALOR de `release` e `gist`. As letras mudam de
+ * sentido por família (`-p` é projeto no `pr create` e booleana no `release` e no
+ * `gist`; `-F` é corpo no `pr` e notas no `release`; `-d` é rascunho no `release`
+ * e descrição no `gist`; `-t` é título; `-f` é nome de arquivo no `gist`), então a
+ * tabela é por família e verbo. Letra fora dela é booleana e não engole o token seguinte.
+ */
+const CURTAS_POR_FAMILIA = {
+  "release create": new Set(["-R", "-t", "-n", "-F"]),
+  "release edit": new Set(["-R", "-t", "-n", "-F"]),
+  "gist create": new Set(["-d", "-f"]),
+};
+const LONGAS_POR_FAMILIA = {
+  release: new Set(["--repo", "--title", "--notes", "--notes-file", "--target", "--discussion-category", "--tag", "--notes-start-tag"]),
+  gist: new Set(["--desc", "--filename"]),
+};
+
+/**
+ * Conteúdo de um arquivo de corpo, ou null (ilegível, inexistente, stdin ou valor
+ * resolvido na hora). #707 (D4): `~` no começo expande para o HOME, como o bash faz
+ * antes do `gh`, e o BOM decide a codificação (o `> body.md` do PowerShell 5.1
+ * grava UTF-16LE com BOM, que lido como UTF-8 não casava termo nenhum).
+ */
+function lerCorpoDeArquivo(valor, cwd) {
+  if (valor == null || valor === "-" || /[$\x60]/.test(valor)) return null;
+  let caminho = valor;
+  if (/^~(?=$|[\\/])/.test(caminho)) caminho = (process.env.HOME || process.env.USERPROFILE || "") + caminho.slice(1);
+  try { caminho = require("./lib/cwd-efetivo.cjs").normalizarMsys(caminho); } catch {}
+  const resolvido = path.isAbsolute(caminho) ? caminho : path.resolve(cwd, caminho);
+  let buf;
+  try { buf = fs.readFileSync(resolvido); } catch { return null; }
+  return decodificarCorpo(buf);
+}
+
+function decodificarCorpo(buf) {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString("utf16le");
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const corpo = Buffer.from(buf.subarray(2, 2 + ((buf.length - 2) & ~1)));
+    return corpo.swap16().toString("utf16le");
+  }
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return buf.subarray(3).toString("utf8");
+  return buf.toString("utf8");
+}
+
+// #761 (revisao-bimestral-dez, D12): convite e filiação a org não publicam texto em lugar nenhum.
+// Segmento de org, time e login: sem `.`/`..` e sem `%` (`memberships/..` subiria para a org).
+const RE_API_SO_MEMBRO = /^orgs\/(?!\.{1,2}(?:[/?#]|$))[^/?#%\\]+\/(?:invitations|memberships\/(?!\.{1,2}(?:[/?#]|$))[^/?#%\\]+|teams\/(?!\.{1,2}(?:[/?#]|$))[^/?#%\\]+\/memberships\/(?!\.{1,2}(?:[/?#]|$))[^/?#%\\]+)\/?(?:[?#].*)?$/i;
+/** #707 (D1): flags de `gh api` que levam valor (`gh api --help`). */
+const FLAGS_API_VALOR = new Set(["-f", "-F", "--raw-field", "--field", "--input", "-X", "--method", "-H", "--header", "--hostname", "-q", "--jq", "-t", "--template", "-p", "--preview", "--cache"]);
+// Únicas letras booleanas do `gh api` (`gh api --help`): `-i` (--include) e `-h`.
+const FLAGS_API_BOOLEANAS = new Set(["-i", "-h"]);
+const FLAGS_API_LONGAS_BOOLEANAS = new Set(["--include", "--paginate", "--silent", "--slurp", "--verbose", "--help"]);
+const FLAGS_API_CAMPO = new Set(["-f", "-F", "--raw-field", "--field", "--input"]);
+
+/**
+ * Issue #726, portaria-publicacao D2: no ENDPOINT de `gh api`, o segmento depois de `orgs/` e
+ * de `users/`, e os dois depois de `repos/`, viram um marcador neutro antes da conferência. Eles
+ * nomeiam a conta ou o repositório de destino, que já existe e não é publicado pela chamada. O
+ * resto do caminho continua conferido (`contents/<arquivo>` cria um arquivo com aquele nome).
+ *
+ * Só o token do endpoint muda, na posição dele no comando (revisões de 2026-11-18 e 2026-11-24):
+ * o corpo que chega por pipe, `<<<` ou `echo > arquivo` só é conferido pelo texto do comando, e
+ * trocar em outro ponto apagava o termo de dentro dele. Ver `neutralizarDestinoNoEndpoint`.
+ */
+// Âncora no INÍCIO do endpoint (D2 emendada, revisão 1, achado 2): `orgs/`, `users/` e `repos/`
+// dentro do resto do caminho (`contents/docs/users/<x>.md`) são nome de arquivo publicado e
+// continuam conferidos. Antes, só `/`, `https://api.github.com/` ou `https://<host>/api/v3/`.
+const PREFIXO_ENDPOINT = String.raw`^((?:https?:\/\/[^\/\s]+(?:\/api\/v3)?)?\/*`;
+const RE_CONTA_NO_ENDPOINT = new RegExp(PREFIXO_ENDPOINT + String.raw`(?:orgs|users)\/)[^\/\s?#'"]+`, "i");
+const RE_REPO_NO_ENDPOINT = new RegExp(PREFIXO_ENDPOINT + String.raw`repos\/)[^\/\s?#'"]+\/[^\/\s?#'"]+`, "i");
+
+function neutralizarEndpoint(ep) {
+  return ep
+    .replace(RE_CONTA_NO_ENDPOINT, "$1<destino>")
+    .replace(RE_REPO_NO_ENDPOINT, "$1<destino>/<destino>");
+}
+
+/**
+ * A troca acontece na POSIÇÃO do token do endpoint, lida do tokenizador (`ini`/`fim`), nunca por
+ * busca de texto (revisões de segurança do 8d599a1a e do db2f583e, revisão 2 do fluxo): com o
+ * endpoint escrito com contrabarra ou aspa no meio (`orgs/ter\mo702/teams`), a busca caía num
+ * corpo igual por pipe e apagava o termo dele. Condições, todas obrigatórias; senão o comando
+ * fica como está (falha fechada):
+ * - a forma crua do token no segmento é o próprio valor, ou ele entre um par de aspas, e o valor
+ *   não tem nada que o shell reescreva (contrabarra, aspas, `$`, crase);
+ * - o segmento aparece uma única vez no comando, para a posição no segmento valer no comando.
+ */
+const RE_REESCRITO_PELO_SHELL = /[\\'"`$]/;
+
+function neutralizarDestinoNoEndpoint(cmd, endpoint, tokEndpoint, segmento) {
+  if (typeof endpoint !== "string" || endpoint === "" || typeof segmento !== "string") return cmd;
+  if (!tokEndpoint || !Number.isInteger(tokEndpoint.ini) || !Number.isInteger(tokEndpoint.fim)) return cmd;
+  if (RE_REESCRITO_PELO_SHELL.test(endpoint)) return cmd;
+  const cru = segmento.slice(tokEndpoint.ini, tokEndpoint.fim);
+  let desloc;
+  if (cru === endpoint) desloc = 0;
+  else if (cru === `'${endpoint}'` || cru === `"${endpoint}"`) desloc = 1;
+  else return cmd;
+  const s = cmd.indexOf(segmento);
+  if (s === -1 || cmd.indexOf(segmento, s + 1) !== -1) return cmd;
+  const i = s + tokEndpoint.ini + desloc;
+  return cmd.slice(0, i) + neutralizarEndpoint(endpoint) + cmd.slice(i + endpoint.length);
+}
+
+/**
+ * #707 (D1, D3): textos e destino de `gh api` de escrita, ou null quando não
+ * escreve (a régua da `apiEhEscrita` do gate de subagente, aplicada aqui sobre
+ * os argumentos lidos como o pflag lê) ou
+ * quando escreve num gist secreto. O destino sai do endpoint: `repos/<dono>/<repo>`
+ * é o repositório; `{owner}`/`{repo}` (ou `:owner`/`:repo`) é o do cwd, como o
+ * `gh` resolve; `gists` com `public=true` é público; o resto é desconhecido.
+ */
+function textosDoGhApi(toks, iApi, cmdOriginal, cwd, objs, segmento) {
+  // Uma passada só, como o pflag do `gh` lê (revisões de segurança de
+  // 2026-11-16): flag curta se desagrupa (`-ifbody=x` é `-i` e `-f body=x`;
+  // `-f=body=x` perde o `=`), e flag que pede valor sem valor colado consome
+  // o PRÓXIMO token literalmente, mesmo começando com `-` (`-p -XGET` é a
+  // prévia "-XGET", não o método). Flag desconhecida: não se sabe o que o
+  // `gh` leria, então conta como escrita para destino desconhecido.
+  const brutos = toks.slice(iApi + 1);
+  const pares = [];
+  const posicionais = [];
+  let iEndpoint = -1;
+  let grupoIlegivel = false;
+  for (let i = 0; i < brutos.length; i += 1) {
+    const t = brutos[i];
+    if (t === "--") {
+      if (posicionais.length === 0 && i + 1 < brutos.length) iEndpoint = iApi + 2 + i;
+      posicionais.push(...brutos.slice(i + 1));
+      break;
+    }
+    if (t.startsWith("--")) {
+      const igual = t.indexOf("=");
+      const flag = (igual === -1 ? t : t.slice(0, igual)).toLowerCase();
+      if (FLAGS_API_VALOR.has(flag)) {
+        if (igual !== -1) pares.push([flag, t.slice(igual + 1)]);
+        else if (i + 1 < brutos.length) { pares.push([flag, brutos[i + 1]]); i += 1; }
+      } else if (!FLAGS_API_LONGAS_BOOLEANAS.has(flag)) grupoIlegivel = true;
+      continue;
+    }
+    if (!/^-./.test(t)) {
+      if (posicionais.length === 0) iEndpoint = iApi + 1 + i;
+      posicionais.push(t);
+      continue;
+    }
+    for (let k = 1; k < t.length; k += 1) {
+      const flag = `-${t[k]}`;
+      if (FLAGS_API_VALOR.has(flag)) {
+        const resto = t.slice(k + 1);
+        if (resto.startsWith("=")) pares.push([flag, resto.slice(1)]);
+        else if (resto !== "") pares.push([flag, resto]);
+        else if (i + 1 < brutos.length) { pares.push([flag, brutos[i + 1]]); i += 1; }
+        break;
+      }
+      if (!FLAGS_API_BOOLEANAS.has(flag)) { grupoIlegivel = true; break; }
+    }
+  }
+  // Escrita decidida aqui, sobre os pares já lidos, com a mesma régua da
+  // `apiEhEscrita`: método explícito diferente de GET; sem método, `graphql`
+  // escreve com `mutation` ou corpo de arquivo, e o resto escreve com campo.
+  // Valor do usuário nunca volta a ser lido como flag (revisões de segurança
+  // de 2026-11-16: `-f -X=GET` e `-f '\-X=GET'` viravam método).
+  let metodoExplicito = null;
+  for (const [flag, valor] of pares) if (flag === "-X" || flag === "--method") metodoExplicito = String(valor).toUpperCase();
+  let ehEscrita;
+  if (metodoExplicito !== null) ehEscrita = metodoExplicito !== "GET";
+  else if (String(posicionais[0] || "").toLowerCase() === "graphql") {
+    ehEscrita = pares.some(([flag, valor]) => flag === "--input" || (FLAGS_API_CAMPO.has(flag) && /^[^=]*=@/.test(valor)) || /\bmutation\b/i.test(valor));
+  } else ehEscrita = pares.some(([flag]) => FLAGS_API_CAMPO.has(flag));
+  if (grupoIlegivel) ehEscrita = true;
+  if (!ehEscrita) return null;
+  const endpoint = posicionais[0] ?? null;
+  const textos = [{ origem: "comando", texto: neutralizarDestinoNoEndpoint(cmdOriginal, endpoint, objs && iEndpoint !== -1 ? objs[iEndpoint] : null, segmento) }, ...corposEmbutidos(cmdOriginal)];
+  // Revisão 3 (preexistente na base): o endpoint como o `gh` o recebe, já sem a contrabarra e as
+  // aspas do shell, também se confere. Sem isto, `contents/ter\mo702.md` publicava um arquivo com
+  // o termo no nome, porque o texto cru do comando não traz o termo literal. O destino (conta e
+  // repositório, D2) sai antes, como no comando; conta como "comando": só a lista de termos.
+  if (typeof endpoint === "string" && endpoint !== "") textos.push({ origem: "comando", texto: neutralizarEndpoint(endpoint) });
+  let metodo = null;
+  let hostname = false;
+  let gistPublico = false;
+  let corpoDeArquivo = false;
+  for (const [chave, valor] of pares) {
+    if (chave === "-X" || chave === "--method") { metodo = valor.toUpperCase(); continue; }
+    if (chave === "--hostname") { hostname = true; continue; }
+    if (chave === "--input") {
+      corpoDeArquivo = true;
+      const corpo = lerCorpoDeArquivo(valor, cwd);
+      if (corpo !== null) textos.push({ origem: `--input ${valor}`, texto: corpo });
+      continue;
+    }
+    if (chave === "-f" || chave === "-F" || chave === "--raw-field" || chave === "--field") {
+      const eq = valor.indexOf("=");
+      const campo = eq === -1 ? valor : valor.slice(0, eq);
+      const conteudo = eq === -1 ? "" : valor.slice(eq + 1);
+      if (/^public$/i.test(campo) && /^true$/i.test(conteudo)) gistPublico = true;
+      if ((chave === "-F" || chave === "--field") && conteudo.startsWith("@")) {
+        corpoDeArquivo = true;
+        const corpo = lerCorpoDeArquivo(conteudo.slice(1), cwd);
+        if (corpo !== null) textos.push({ origem: `${chave} ${campo}=${conteudo}`, texto: corpo });
+      } else {
+        textos.push({ origem: `${chave} ${campo}`, texto: conteudo });
+      }
+    }
+  }
+  const ep = String(endpoint || "").replace(/^https?:\/\/api\.github\.com/i, "").replace(/^\/+/, "");
+  let repoFlag = null;
+  let destinoFixo = null;
+  const doRepo = ep.match(/^repos\/([^/?#]+)\/([^/?#]+)/i);
+  if (hostname) repoFlag = "?";
+  else if (doRepo) {
+    // Só os DOIS segmentos placeholder resolvem pelo cwd; um só
+    // (`repos/dono/{repo}`) não se resolve daqui: destino desconhecido.
+    const donoLocal = /^(?:\{owner\}|:owner)$/i.test(doRepo[1]);
+    const repoLocal = /^(?:\{repo\}|:repo)$/i.test(doRepo[2]);
+    if (donoLocal !== repoLocal) repoFlag = "?";
+    else if (!donoLocal) repoFlag = normalizarRepoAlvo(`${doRepo[1]}/${doRepo[2]}`);
+  } else if (/^gists\/?(?:[?#].*)?$/i.test(ep) && (metodo === null || metodo === "POST")) {
+    // Gist secreto é tratado como privado (D3). Com corpo vindo de arquivo
+    // (`--input`, `-F campo=@arq`), o `public` pode estar lá dentro e não se
+    // lê daqui: destino desconhecido.
+    if (gistPublico) destinoFixo = "publica";
+    else if (corpoDeArquivo) repoFlag = "?";
+    else return null;
+  } else if (!grupoIlegivel && RE_API_SO_MEMBRO.test(ep)) {
+    return null;
+  } else {
+    repoFlag = "?";
+  }
+  if (grupoIlegivel) { repoFlag = "?"; destinoFixo = null; }
+  return { familia: "api", verbo: metodo || "POST", textos, repoFlag, repoUrls: [], destinoFixo };
+}
 // `gh issue new` e `gh pr new` são apelidos de `create` (`gh issue create --help`).
 const APELIDOS_GH = { new: "create" };
 
@@ -808,7 +1144,18 @@ const FLAGS_GH_VALOR = {
  * são texto que vira Issue ou PR; o resto do comando conta só contra a lista
  * de termos privados (revisão 4, 2026-11-13: JID em heredoc saía 0).
  */
+// D18 (revisao 5): `textosDoSegmentoGh` chama isto uma vez por segmento `gh` e por cwd, sempre
+// com o mesmo comando; refazer a varredura de heredocs a cada chamada era o N^2 que levava
+// +4,2 s com 7 KB e exit 134 com 248 KB. Guarda o ultimo comando e devolve copia rasa.
+let cacheCorposEmbutidos = { cmd: null, saida: [] };
 function corposEmbutidos(cmd) {
+  if (cacheCorposEmbutidos.cmd === cmd) return cacheCorposEmbutidos.saida.slice();
+  const saida = corposEmbutidosSemCache(cmd);
+  cacheCorposEmbutidos = { cmd, saida };
+  return saida.slice();
+}
+
+function corposEmbutidosSemCache(cmd) {
   const { posicoesDeOperadorHeredoc, corpoDeHeredoc } = require("./lib/heredoc.cjs");
   const saida = [];
   try {
@@ -841,17 +1188,69 @@ function visibilidadeDoAlvo(ownerRepo) {
  * Família, verbo, textos e `--repo` de um segmento, ou null se o segmento não é
  * `gh issue|pr <verbo de texto>`.
  */
-function textosDoSegmentoGh(segmento, cmdOriginal, cwd) {
+function textosDoSegmentoGh(segmento, cmdOriginal, cwd, ferramenta) {
   const { tokensComAspas } = require("./lib/tokens-comando.cjs");
+  let objsBase;
+  try { objsBase = tokensComAspas(segmento); } catch { return null; }
+  const toksBase = objsBase.map((t) => t.v);
+  const rBase = lerSegmentoGh(toksBase, null, cmdOriginal, cwd, objsBase, segmento);
+  // `gh issue`/`gh pr` e todo PowerShell seguem a leitura da base, intocada:
+  // a régua de escape do bash, abaixo, vale só para as famílias novas da #707
+  // (no PowerShell a contrabarra é literal, e caminho `.\corpo.md` não pode
+  // perdê-la; revisão da rodada 15).
+  if (ferramenta === "PowerShell") return rBase;
+  if (rBase && (rBase.familia === "issue" || rBase.familia === "pr")) return rBase;
+  // Famílias novas: o token chega como o `gh` o recebe (revisões de segurança
+  // do 4759f2cb e do b541c1ba). Fora de aspa simples a contrabarra escapa o
+  // caractere seguinte, aspa inclusive (`\-f`, `\'`, `rel\ease`, `a\pi`).
+  let brutos;
+  try { brutos = tokensComAspas(segmento, { contrabarra: true }); } catch { return rBase; }
+  const rBash = lerSegmentoGh(brutos.map((t) => t.v), brutos, cmdOriginal, cwd, brutos, segmento);
+  // Disfarce que vira `issue`/`pr` na leitura do bash (`iss\ue`) segue como na base.
+  if (rBash && (rBash.familia === "issue" || rBash.familia === "pr")) return rBase;
+  return rBash || rBase;
+}
+
+function lerSegmentoGh(toks, brutos, cmdOriginal, cwd, objs = brutos, segmento = null) {
   const { normalizarExecutavel } = require("./lib/heredoc.cjs");
-  let toks;
-  try { toks = tokensComAspas(segmento).map((t) => t.v); } catch { return null; }
   const iGh = toks.findIndex((t) => normalizarExecutavel(t) === "gh");
   if (iGh === -1) return null;
 
   // `GH_REPO=x gh ...` (ou `env GH_REPO=x gh ...`): prefixo do próprio comando.
   const repoPrefixo = toks.slice(0, iGh).filter((t) => /^GH_REPO=/.test(t))
     .map((t) => normalizarRepoAlvo(t.slice("GH_REPO=".length)) || "?");
+  // O prefixo só manda sozinho quando tudo antes do `gh` é atribuição pura
+  // (`A=b gh`, `env A=b gh`): `env -u`, `sudo` e afins podem mudar o ambiente
+  // que chega ao `gh`, e aí o prefixo vira só mais um destino possível.
+  const antesDoGh = toks.slice(0, iGh);
+  const ehAtribuicao = (x) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(x);
+  const prefixoLimpo = antesDoGh.every(ehAtribuicao)
+    || (antesDoGh[0] === "env" && antesDoGh.slice(1).every(ehAtribuicao));
+
+  // `$'...'`/`$"..."` em qualquer ponto de um token (`a$'p'i`, `--$'public'`,
+  // `$'\x2dp'`) não se decodifica aqui: o segmento é ilegível, com família e
+  // destino desconhecidos, e barra se o comando ou um arquivo citado nele (o
+  // corpo de um gist, de um --notes-file) tiver termo (falha fechada).
+  if (brutos && brutos.some((t) => /\$['"]/.test(t.raw || ""))) {
+    const textos = [{ origem: "comando", texto: cmdOriginal }, ...corposEmbutidos(cmdOriginal)];
+    for (const tok of toks.slice(iGh + 1)) {
+      const valor = tok.includes("=") && tok.startsWith("-") ? tok.slice(tok.indexOf("=") + 1).replace(/^@/, "") : tok.replace(/^[^=]*=@/, "");
+      const corpo = valor && !valor.startsWith("-") ? lerCorpoDeArquivo(valor, cwd) : null;
+      if (corpo !== null) textos.push({ origem: `arquivo ${valor}`, texto: corpo });
+    }
+    return {
+      familia: "?", verbo: "(token com $'...' ilegível)",
+      textos,
+      repoFlag: "?", repoUrls: [], repoPrefixo, prefixoLimpo, destinoFixo: null,
+    };
+  }
+
+  // #707 (D1): `gh api` tem gramática própria (endpoint e campos), e é lido à parte.
+  const iApi = toks.findIndex((t, k) => k > iGh && !t.startsWith("-"));
+  if (iApi !== -1 && toks[iApi].toLowerCase() === "api") {
+    const ra = textosDoGhApi(toks, iApi, cmdOriginal, cwd, objs, segmento);
+    return ra && { ...ra, repoPrefixo, prefixoLimpo };
+  }
   let repoValor = null;
   const posicionais = [];
   let i = iGh + 1;
@@ -870,8 +1269,11 @@ function textosDoSegmentoGh(segmento, cmdOriginal, cwd) {
   const verbo = APELIDOS_GH[posicionais[1]] || posicionais[1];
   if (!VERBOS_GH_TEXTO[familia] || !VERBOS_GH_TEXTO[familia].has(verbo)) return null;
   const repoUrls = [];
+  // #707 (D2, D3): `release` e `gist` têm a própria tabela de flags.
+  const porFamilia = familia === "release" || familia === "gist";
+  let gistPublico = false;
 
-  const curtasDoVerbo = FLAGS_GH_VALOR.curtasPorVerbo[verbo] || new Set();
+  const curtasDoVerbo = porFamilia ? CURTAS_POR_FAMILIA[`${familia} ${verbo}`] : (FLAGS_GH_VALOR.curtasPorVerbo[verbo] || new Set());
   // O comando inteiro conta como texto (Q2 A do Luís, 2026-11-13): valor de
   // flag, heredoc, here-string, `printf ... |`, `<<<` e `B="..."; ... "$B"`
   // estão todos escritos nele. Preço aceito: termo só num caminho do mesmo
@@ -883,16 +1285,45 @@ function textosDoSegmentoGh(segmento, cmdOriginal, cwd) {
   for (; i < toks.length; i += 1) {
     const tok = toks[i];
     // `gh issue comment <URL>` publica no repositório da URL, não no do cwd (revisão 3).
-    if (!tok.startsWith("-")) { const u = repoDaUrlGh(tok); if (u) repoUrls.push(u); continue; }
+    if (!tok.startsWith("-")) {
+      // #707 (D3): o posicional do `gist create` é o arquivo publicado.
+      if (familia === "gist") {
+        const corpo = lerCorpoDeArquivo(tok, cwd);
+        if (corpo !== null) textos.push({ origem: `arquivo ${tok}`, texto: corpo });
+        continue;
+      }
+      const u = repoDaUrlGh(tok); if (u) repoUrls.push(u); continue;
+    }
     if (tok === "-") continue;
     const longa = tok.startsWith("--");
     const igual = tok.indexOf("=");
-    const chave = longa ? (igual === -1 ? tok : tok.slice(0, igual)).toLowerCase() : tok.slice(0, 2);
-    const colado = longa
+    let chave = longa ? (igual === -1 ? tok : tok.slice(0, igual)).toLowerCase() : tok.slice(0, 2);
+    let colado = longa
       ? (igual === -1 ? null : tok.slice(igual + 1))
       : (tok.length > 2 ? tok.slice(2).replace(/^=/, "") : null);
-    const temValor = longa ? (FLAGS_GH_VALOR.longas.has(chave) || curtasDoVerbo.has(chave))
-      : (FLAGS_GH_VALOR.curtasSempre.has(chave) || curtasDoVerbo.has(chave));
+    // `--public=false` (ou `0`, `f`) é o gist secreto: booleana do pflag com valor.
+    if (familia === "gist" && (chave === "--public" || chave === "-p")) {
+      if (!(longa && colado !== null && /^(?:false|f|0)$/i.test(colado))) gistPublico = true;
+      continue;
+    }
+    // Flag curta agrupada em `release`/`gist` (`-wp`, `-dF notas.md`): o pflag
+    // lê letra a letra; booleana segue, a primeira que pede valor leva o resto
+    // (revisão 2 da rodada 15, a mesma leitura do `textosDoGhApi`).
+    if (porFamilia && !longa && tok.length > 2 && tok[2] !== "=") {
+      let k = 1;
+      chave = null;
+      for (; k < tok.length; k += 1) {
+        const f = `-${tok[k]}`;
+        if (curtasDoVerbo.has(f)) { chave = f; break; }
+        if (familia === "gist" && f === "-p") gistPublico = true;
+      }
+      if (chave === null) continue;
+      colado = tok.length > k + 1 ? tok.slice(k + 1).replace(/^=/, "") : null;
+    }
+    const temValor = porFamilia
+      ? (longa ? LONGAS_POR_FAMILIA[familia].has(chave) : curtasDoVerbo.has(chave))
+      : longa ? (FLAGS_GH_VALOR.longas.has(chave) || curtasDoVerbo.has(chave))
+        : (FLAGS_GH_VALOR.curtasSempre.has(chave) || curtasDoVerbo.has(chave));
     if (!temValor) continue; // booleana
     let valor = colado;
     if (valor === null) { valor = toks[i + 1] ?? null; i += 1; }
@@ -902,38 +1333,31 @@ function textosDoSegmentoGh(segmento, cmdOriginal, cwd) {
     const ehTitulo = chave === "--title" || (chave === "-t" && verbo !== "merge");
     const ehSubject = verbo === "merge" && (chave === "--subject" || chave === "-t");
     const ehComentario = (verbo === "close" || verbo === "reopen") && (chave === "--comment" || chave === "-c");
-    if (chave === "--body" || chave === "-b" || ehTitulo || ehSubject || ehComentario) {
+    const ehNotas = familia === "release" && (chave === "--notes" || chave === "-n");
+    const ehDescricao = familia === "gist" && (chave === "--desc" || chave === "-d");
+    if (chave === "--body" || chave === "-b" || ehTitulo || ehSubject || ehComentario || ehNotas || ehDescricao) {
       textos.push({ origem: chave, texto: valor });
       continue;
     }
-    if (chave === "--body-file" || chave === "-F") {
-      if (/[$\x60]/.test(valor) || valor === "-") continue;
-      let caminho = valor;
-      try { caminho = require("./lib/cwd-efetivo.cjs").normalizarMsys(valor); } catch {}
-      const resolvido = path.isAbsolute(caminho) ? caminho : path.resolve(cwd, caminho);
-      try {
-        textos.push({ origem: `${chave} ${valor}`, texto: fs.readFileSync(resolvido, "utf8") });
-      } catch {
-        // Ilegível ou inexistente: o comando inteiro já entrou.
-      }
+    if (chave === "--body-file" || chave === "-F" || chave === "--notes-file") {
+      // Ilegível, inexistente, stdin ou valor da hora: o comando inteiro já entrou.
+      const corpo = lerCorpoDeArquivo(valor, cwd);
+      if (corpo !== null) textos.push({ origem: `${chave} ${valor}`, texto: corpo });
     }
   }
-  // O prefixo só manda sozinho quando tudo antes do `gh` é atribuição pura
-  // (`A=b gh`, `env A=b gh`): `env -u`, `sudo` e afins podem mudar o ambiente
-  // que chega ao `gh`, e aí o prefixo vira só mais um destino possível.
-  const antesDoGh = toks.slice(0, iGh);
-  const ehAtribuicao = (x) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(x);
-  const prefixoLimpo = antesDoGh.every(ehAtribuicao)
-    || (antesDoGh[0] === "env" && antesDoGh.slice(1).every(ehAtribuicao));
-  return { familia, verbo, textos, repoFlag: normalizarRepoAlvo(repoValor), repoUrls, repoPrefixo, prefixoLimpo };
+  // #707 (D3): gist sem `--public` é secreto, tratado como privado.
+  if (familia === "gist" && !gistPublico) return null;
+  const destinoFixo = familia === "gist" ? "publica" : null;
+  return { familia, verbo, textos, repoFlag: normalizarRepoAlvo(repoValor), repoUrls, repoPrefixo, prefixoLimpo, destinoFixo };
 }
 
-function mensagemBloqueioGh(achados, familia, verbo, ehSubagente, visibilidade) {
+function mensagemBloqueioGh(achados, familia, verbo, ehSubagente, visibilidade, linhas = []) {
   let msg = `BLOQUEADO pelo gate de publicação do rainforest-mind.\n\n` +
     `Comando: gh ${familia} ${verbo}\n` +
-    `Razão: o texto deste comando vai para um repositório ` +
-    (visibilidade === "publica" ? `público (apurado por 'gh repo view')` : `de visibilidade desconhecida (bloqueado por precaução)`) +
-    ` e contém dados sensíveis.\n\nTrechos encontrados:\n`;
+    `Razão: o texto deste comando vai para ` +
+    (familia === "gist" ? `um gist público (--public)` : `um repositório ` +
+      (visibilidade === "publica" ? `público (apurado por 'gh repo view')` : `de visibilidade desconhecida (bloqueado por precaução)`)) +
+    ` e contém dados sensíveis.` + (blocoConclusao(linhas) || "\n") + `\nTrechos encontrados:\n`;
   for (const a of achados) {
     msg += `\n  ${a.origem}, linha ${a.linha}  [${a.id}]${a.pode_ser_falso ? '  (pode ser falso positivo)' : ''}\n`;
     msg += `    ${a.o_que}\n`;
@@ -970,16 +1394,68 @@ function mencoesDeGhRepo(mascarado, segmento) {
  * contém. Sem correspondência, incerto.
  */
 
-function cwdsDoSegmentoGh(mapa, segmento, cwdDoEvento) {
+/**
+ * O texto fora dos corpos roda algo no shell atual (`source`, `.`, `eval`, `exec`)?
+ * Falha fechada: a palavra conta em qualquer posição depois de espaço ou separador,
+ * inclusive o `.` como argumento (`find .`, `git add .`). Enumerar as posições de
+ * comando do shell (`if`, `builtin`, `case ... )`, `time -p`, crase) não convergiu
+ * em três revisões de segurança. O preço é um falso positivo declarado no design:
+ * heredoc com parêntese no corpo e `.` como argumento no mesmo comando somam o
+ * mapa cru, e barram com termo privado mesmo em repo privado.
+ */
+function executaNoShellAtual(mascarado) {
+  return /(?:^|[\s;&|({`])(?:source|eval|exec|\.)(?=\s)/.test(mascarado);
+}
+
+// Indice de cada mapa por texto (trim) -> entradas. Corpo de heredoc analisado vira
+// milhares de segmentos, muitos com o mesmo texto: filtrar o mapa a cada um era
+// quadratico, e somar todas as copias iguais estourava a memoria (revisao 4 do
+// heredoc-inverter: +13 s com um heredoc de 390 KB, e falta de heap acima disso).
+const INDICES_DE_MAPA_GH = new WeakMap();
+// Pares (cwd, incerto) sem repeticao: as copias iguais nao mudam o destino.
+function paresSemRepeticao(itens) {
+  const vistos = new Set();
+  const saida = [];
+  for (const x of itens) {
+    const par = { cwd: x.cwd, incerto: Boolean(x.incerto) };
+    const k = String(par.cwd) + "\u0000" + par.incerto;
+    if (vistos.has(k)) continue;
+    vistos.add(k);
+    saida.push(par);
+  }
+  return saida;
+}
+function indiceDoMapaGh(mapa) {
+  let m = INDICES_DE_MAPA_GH.get(mapa);
+  if (m) return m;
+  const brutos = new Map();
+  for (const x of mapa) {
+    const k = x.seg.trim();
+    if (!brutos.has(k)) brutos.set(k, []);
+    brutos.get(k).push(x);
+  }
+  m = new Map();
+  for (const [k, itens] of brutos) m.set(k, paresSemRepeticao(itens));
+  INDICES_DE_MAPA_GH.set(mapa, m);
+  return m;
+}
+function cwdsDoSegmentoGh(mapa, segmento, cwdDoEvento, reserva = null) {
   const s = segmento.trim();
-  let itens = mapa.filter((m) => m.seg.trim() === s);
-  if (itens.length === 0) itens = mapa.filter((m) => m.seg.includes(s));
+  const casar = (m) => {
+    const exato = indiceDoMapaGh(m).get(s);
+    return exato && exato.length ? exato : paresSemRepeticao(m.filter((x) => x.seg.includes(s)));
+  };
+  let itens = casar(mapa);
+  // #780: o mapa é do texto com heredoc mascarado; o `gh` citado num corpo de
+  // dado só existe no texto cru, e casa na reserva como casava antes.
+  if (itens.length === 0 && reserva) itens = casar(reserva);
   // Sem correspondência, incerto. O `incerto` vem do `cwdPorSegmento`, que
   // resolve `"cd"`, `cd` e `builtin cd`; uma regex por cima dele deixava
   // passar o que ele marcou (revisão de segurança, 2026-11-13). Preço aceito:
   // `{ gh ...; }` com termo num repositório privado barra.
   if (itens.length === 0) return [{ cwd: cwdDoEvento, incerto: true }];
-  return itens.map((m) => ({ cwd: m.cwd, incerto: Boolean(m.incerto) }));
+  // Copia: quem chama pode mexer nos pares, e o indice e compartilhado.
+  return itens.map((p) => ({ cwd: p.cwd, incerto: p.incerto }));
 }
 
 /**
@@ -989,6 +1465,8 @@ function cwdsDoSegmentoGh(mapa, segmento, cwdDoEvento) {
  * senão o `GH_REPO` do ambiente da sessão; senão o cwd.
  */
 function destinosDoSegmentoGh(r, locais, mencoes) {
+  // #707 (D3): gist público não é repositório; o destino é fixo.
+  if (r.destinoFixo) return [{ fixa: r.destinoFixo }];
   const base = destinosSemUrl(r, locais, mencoes);
   // A URL posicional SOMA aos destinos, nunca os substitui: um token que o
   // gate lê como URL sem que o `gh` o leia assim não pode liberar um destino
@@ -1011,6 +1489,7 @@ const PESO_VISIBILIDADE = { privada: 0, "desconhecida-declarada": 1, desconhecid
 
 /** Visibilidade de um destino; `null` quando o cwd não é repositório (o `gh` não publicaria). */
 function visibilidadeDoDestino(d) {
+  if (d.fixa) return d.fixa;
   if (d.repo) return visibilidadeDoAlvo(d.repo);
   if (d.incerto) return "desconhecida";
   const gitTop = git(d.cwd, ["rev-parse", "--show-toplevel"]);
@@ -1047,7 +1526,9 @@ function conferirGhLeitura(ev, cmd, cwdDoEvento, agente) {
   try {
     const { segmentosParaGate } = require("./gate-subagente-sem-gh.cjs");
     const { mascararCorposDeHeredoc } = require("./lib/heredoc.cjs");
-    const { cwdPorSegmento } = require("./lib/cwd-efetivo.cjs");
+    const { cwdPorSegmento: cwdPorSegmentoDaLib, comLeituraAntiga } = require("./lib/cwd-efetivo.cjs");
+    // #736: o mapa de cwd sai da leitura antiga, a mesma da base (ver comLeituraAntiga).
+    const cwdPorSegmento = (...a) => comLeituraAntiga(() => cwdPorSegmentoDaLib(...a));
     const { desempacotarWrapperDeString } = require("./lib/tokens-comando.cjs");
     // Segmenta o comando CRU. A máscara de heredoc apaga também a linha do
     // delimitador, e o `segmentosParaGate` perdia todo `gh` das linhas seguintes
@@ -1060,11 +1541,37 @@ function conferirGhLeitura(ev, cmd, cwdDoEvento, agente) {
     const ehPs = (s) => /^(?:&\s*)?["']?(?:pwsh|powershell)(?:\.exe)?["']?(?:\s|$)|^(?:iex|invoke-expression)\b/i.test(s.trim());
     segmentos = [];
     const empilhar = (texto, profundidade, origens = [{ cwd: cwdDoEvento, incerto: false }], ps = ev.tool_name === "PowerShell") => {
-      const mapas = origens.map((o) => ({ o, mapa: cwdPorSegmento(texto, o.cwd, ps) }));
-      for (const s of segmentosParaGate(texto)) {
-        const locais = [];
-        for (const { o, mapa: m } of mapas) {
-          for (const l of cwdsDoSegmentoGh(m, s, o.cwd)) locais.push({ cwd: l.cwd, incerto: l.incerto || o.incerto });
+      // #780: o mapa de cwd lia o corpo do heredoc como shell. Um parêntese no
+      // corpo deixava o `gh` seguinte incerto (barrava em repo privado sem
+      // perguntar ao `gh`), e uma aspa solta num comentário levava o `gh` para a
+      // pasta errada (liberava termo em repo público). A máscara é o contrato dos
+      // outros gates: o corpo que vai para shell continua código. O mapa cru fica
+      // de reserva para o segmento que só existe no texto cru.
+      const textoDoMapa = ps ? texto : mascararCorposDeHeredoc(texto);
+      // Emenda das revisões de segurança do commit (2026-12-07): corpo mascarado,
+      // num comando que roda texto no shell atual por um caminho que a máscara não
+      // segue (`source "$f"`, `eval "$(cat t.sh)"`), pode mover o `gh` de verdade.
+      // Aí o mapa cru SOMA aos destinos, e o pior decide. Não se procura o `cd` no
+      // corpo: `\cd`, `'cd'` e `cd` por variável escapariam de qualquer regex.
+      const somarCru = textoDoMapa !== texto && executaNoShellAtual(textoDoMapa);
+      // Sem corpo mascarado os dois textos sao o mesmo: a reserva e o mesmo mapa.
+      const mapas = origens.map((o) => {
+        const mapa = cwdPorSegmento(textoDoMapa, o.cwd, ps, { noclobber: true });
+        return { o, mapa, reserva: textoDoMapa === texto ? mapa : cwdPorSegmento(texto, o.cwd, ps, { noclobber: true }) };
+      });
+      // D18 (revisao 5): os cwds de um segmento saem do indice POR TEXTO, entao o mesmo texto
+      // tem os mesmos cwds possiveis. Calculados uma vez por texto, e o mesmo array volta para
+      // as repeticoes: a conferencia abaixo reconhece a repeticao pela identidade dele.
+      const locaisPorTexto = new Map();
+      for (const s of segmentosParaGate(texto, { powershell: ps })) {
+        let locais = locaisPorTexto.get(s);
+        if (!locais) {
+          locais = [];
+          for (const { o, mapa: m, reserva } of mapas) {
+            for (const l of cwdsDoSegmentoGh(m, s, o.cwd, reserva)) locais.push({ cwd: l.cwd, incerto: l.incerto || o.incerto });
+            if (somarCru) for (const l of cwdsDoSegmentoGh(reserva, s, o.cwd)) locais.push({ cwd: l.cwd, incerto: l.incerto || o.incerto });
+          }
+          locaisPorTexto.set(s, locais);
         }
         segmentos.push({ segmento: s, locais });
         if (profundidade >= 4) continue;
@@ -1083,13 +1590,24 @@ function conferirGhLeitura(ev, cmd, cwdDoEvento, agente) {
     return memo.get(texto);
   };
   let ghTextoSegmentos = 0;
+  // D18: o mesmo texto com o mesmo array de cwds (ver `locaisPorTexto`) da o mesmo veredito.
+  // A repeticao so soma na contagem da rede; sem isso, 700 `gh` iguais em 700 cwds eram
+  // 700 x 700 leituras (7 s no teto de corpo analisado).
+  const jaConferidos = new Map();
   for (const { segmento, locais } of segmentos) {
+    let porTexto = jaConferidos.get(locais);
+    if (!porTexto) { porTexto = new Map(); jaConferidos.set(locais, porTexto); }
+    if (porTexto.has(segmento)) {
+      const familia = porTexto.get(segmento);
+      if (familia === "issue" || familia === "pr") ghTextoSegmentos += 1;
+      continue;
+    }
     // O `--body-file` relativo se lê contra CADA cwd possível do segmento, e os
     // achados se somam: com o segmento repetido, cada ocorrência lê o seu.
     let r = null;
     let achados = [];
     for (const local of locais) {
-      const ri = textosDoSegmentoGh(segmento, cmd, local.cwd);
+      const ri = textosDoSegmentoGh(segmento, cmd, local.cwd, ev.tool_name);
       if (!ri) break; // não é `gh` de texto, em cwd nenhum
       if (!r) r = ri;
       for (const { origem, texto } of ri.textos) {
@@ -1097,21 +1615,25 @@ function conferirGhLeitura(ev, cmd, cwdDoEvento, agente) {
         if (res && res.achados) for (const a of res.achados) if (origem !== "comando" || a.id === "termo-privado") achados.push({ ...a, origem });
       }
     }
+    porTexto.set(segmento, r ? r.familia : null);
     if (!r) continue;
-    ghTextoSegmentos += 1;
+    // #707 (D5): a rede só conhece `issue`/`pr`; as famílias novas não entram na conta.
+    if (r.familia === "issue" || r.familia === "pr") ghTextoSegmentos += 1;
     if (achados.length === 0) continue;
 
     // Falha fechada: o pior destino possível decide.
     let pior = null;
+    const linhas = [];
     for (const d of destinosDoSegmentoGh(r, locais, mencoesDeGhRepo(mascarado, segmento))) {
       const v = visibilidadeDoDestino(d);
+      linhas.push(...explicarDestino(d));
       if (v !== null && (pior === null || PESO_VISIBILIDADE[v] > PESO_VISIBILIDADE[pior])) pior = v;
     }
     if (pior === null || pior === "privada") continue; // sem destino, ou só privado
     if (pior === "desconhecida-declarada") achados = achados.filter((a) => a.id !== "termo-privado");
     if (achados.length === 0) continue;
     const vis = pior === "publica" ? "publica" : "desconhecida";
-    process.stderr.write(mensagemBloqueioGh(achados, r.familia, r.verbo, Boolean(agente), vis));
+    process.stderr.write(mensagemBloqueioGh(achados, r.familia, r.verbo, Boolean(agente), vis, linhas));
     process.exit(2);
   }
   // A rede roda quando a segmentação achou menos `gh` de texto do que o texto
@@ -1160,12 +1682,8 @@ function conferirGhPerdido(cmdOriginal, cwdDoEvento, agente, conferirMemo) {
   // O arquivo de `--body-file`/`-F` legível também conta (revisão 3).
   for (const x of cmd.matchAll(/(?:--body-file[=\s]+|(?:^|\s)-F\s*=?\s*)(?:"([^"]+)"|'([^']+)'|([^\s"';|&()\x60]+))/gi)) {
     const arq = x[1] || x[2] || x[3];
-    if (/[$\x60]/.test(arq) || arq === "-") continue;
-    let caminho = arq;
-    try { caminho = require("./lib/cwd-efetivo.cjs").normalizarMsys(caminho); } catch {}
-    const resolvido = path.isAbsolute(caminho) ? caminho : path.resolve(cwdDoEvento, caminho);
-    let texto = null;
-    try { texto = fs.readFileSync(resolvido, "utf8"); } catch {}
+    // Til, MSYS, BOM, stdin e valor da hora: mesmo leitor da segmentação (#707, D4).
+    const texto = lerCorpoDeArquivo(arq, cwdDoEvento);
     const r = texto === null ? null : conferirMemo(texto);
     if (r && r.achados) for (const a of r.achados) achados.push({ ...a, origem: `--body-file ${arq}` });
   }
@@ -1182,8 +1700,10 @@ function conferirGhPerdido(cmdOriginal, cwdDoEvento, agente, conferirMemo) {
   const mudaDir = /(?:^|[\s;&|({])(?:cd|pushd|popd|chdir|set-location|sl|push-location|pop-location)\b|(?:^|\s)-C\s/i.test(cmd);
   destinos.push({ cwd: cwdDoEvento, incerto: mudaDir });
   let pior = null;
+  const linhas = [];
   for (const d of destinos) {
     const v = visibilidadeDoDestino(d);
+    linhas.push(...explicarDestino(d));
     if (v !== null && (pior === null || PESO_VISIBILIDADE[v] > PESO_VISIBILIDADE[pior])) pior = v;
   }
   if (pior === null || pior === "privada") return;
@@ -1191,7 +1711,7 @@ function conferirGhPerdido(cmdOriginal, cwdDoEvento, agente, conferirMemo) {
   if (achados.length === 0) return;
   const vis = pior === "publica" ? "publica" : "desconhecida";
   const v2 = m[2].toLowerCase();
-  process.stderr.write(mensagemBloqueioGh(achados, m[1].toLowerCase(), APELIDOS_GH[v2] || v2, Boolean(agente), vis));
+  process.stderr.write(mensagemBloqueioGh(achados, m[1].toLowerCase(), APELIDOS_GH[v2] || v2, Boolean(agente), vis, linhas));
   process.exit(2);
 }
 
@@ -1216,6 +1736,15 @@ function main() {
   // O commit é o ponto por onde tudo passa (Issue #165). Vem ANTES do filtro de
   // ferramentas de escrita porque `Bash` nunca esteve nele. O texto de `gh`
   // (Issue #702) vem antes do commit, que sai 0 em comando que não é commit.
+  if (nome === "Bash" && ev.tool_input && typeof ev.tool_input.command === "string") {
+    const { tetoDoAnalisado, mensagemDoTeto } = require("./lib/heredoc.cjs");
+    // D14: corpo de heredoc analisado acima do teto barra antes de qualquer segmentacao.
+    const tetoHeredoc = tetoDoAnalisado(ev.tool_input.command);
+    if (tetoHeredoc.excede) {
+      process.stderr.write("BLOQUEADO pelo gate de publicação do rainforest-mind.\n\n" + mensagemDoTeto(tetoHeredoc));
+      process.exit(2);
+    }
+  }
   if (nome === "Bash" || nome === "PowerShell") conferirGh(ev, cwdDoEvento, agente);
   if (nome === "Bash" || nome === "PowerShell") conferirCommit(ev, cwdDoEvento, agente);
 

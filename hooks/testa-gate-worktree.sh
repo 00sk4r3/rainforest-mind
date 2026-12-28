@@ -2,6 +2,7 @@
 # Bateria do gate-worktree.cjs. Monta repo e worktree git de verdade e alimenta
 # o hook com payloads reais de PreToolUse, conferindo o exit code.
 # Uso: bash hooks/testa-gate-worktree.sh
+# caixa-sem: scripts/lib/projeto-canonico.cjs — a caixa copia hooks/lib inteira, mas esta bateria nunca carrega a busca por assunto
 #
 # O que este teste precisa provar, nesta ordem de importancia:
 #   1. que ele BARRA o caso do relatorio (exit 2) — trava que nunca travou nao
@@ -186,6 +187,7 @@ echo "== mutacao: prova que a inspeção funciona (Issue #88) =="
 # Aqui a mutacao troca o CORPO da funcao por `return []` — JS valido, funcao viva,
 # protecao neutralizada. E a assercao inverte: o mutante tem de sair com exit 0
 # (deixou passar). Exit != 0 agora e FALHA, porque so pode significar crash.
+# caixa-sem: scripts/lib/uso-contexto.cjs — quem o exige é hooks/lib/sequencia-orquestrador.cjs, que vem na cópia da pasta e nada aqui carrega.
 cp -r "$SRC/hooks/lib" "$RAIZ/lib"
 GATE_MUTADO="$RAIZ/gate-sem-escrita.cjs"
 node -e '
@@ -620,6 +622,17 @@ echo "== R2: CLI citada em posicao de comando conta como comando (2026-09-03) ==
 gate "codex citado em posicao de comando BARRA (aspas duplas)" 2 "$(b '"codex" exec --yolo' "$R")"
 gate "codex citado em posicao de comando BARRA (aspas simples)" 2 "$(b "'codex' exec" "$R")"
 gate "codex citado em posicao de argumento (echo) PASSA"        0 "$(b 'echo "codex"' "$R")"
+
+echo
+echo "== #789: heredoc antes de CLI que escreve =="
+# O mapa de cwd e a busca da CLI leem o mesmo texto, com o corpo de heredoc que e dado
+# mascarado. Com parentese ou aspa no corpo, o `cd` depois do heredoc ficava incerto.
+# O nome do interpretador entra como argumento: so o texto do comando, nunca executado (testa-dependencias-de-bateria).
+h789() { printf 'cd %s && %s - <<'"'"'PY'"'"'\n%s\nPY\ncd %s && codex exec x' "$1" "python" "$2" "$3"; }
+gate "789 corpo print(it's) e CLI no worktree passa" 0 "$(b "$(h789 "$RAIZ" 'print("it'"'"'s ok")' "$WT")" "$R")"
+gate "789 corpo # don't e CLI no worktree passa"     0 "$(b "$(h789 "$RAIZ" "# don't" "$WT")" "$R")"
+gate "789 guarda bash <<'EOF' com CLI no corpo, no principal, barra" 2 "$(b "$(printf 'bash <<'"'"'EOF'"'"'\ncodex exec x\nEOF')" "$R")"
+gate "789 guarda cd <principal> antes do CLI barra"  2 "$(b "$(h789 "$RAIZ" 'print("it'"'"'s ok")' "$R")" "$WT")"
 
 echo
 echo "== A1: alvosBash usa o ULTIMO -C, nao o primeiro (rodada 4, lote 3) =="
@@ -2297,6 +2310,8 @@ EOF
 git commit -F msg.txt
 EOC
 )"
+# #724 (zerar-issues-17): o mv na continuacao da linha que abre o heredoc e comando.
+g580e '#724 mv na continuacao da linha do heredoc barra' 2 "$(printf '%s\n' "cat <<'A' \\" '> msg.txt; mv a.txt "$X/f"' 'x' 'A')"
 gate_stderr '#580 D1: D=<fora>; touch "$D/f" nomeia o comando, o alvo e a saida' \
   "$(b "$(printf '%s' 'D=__FORA__; touch "$D/f"' | s573)" "$WN")" 'Alvo de touch comeca com variavel ou substituicao: $D/f' 'diretorio de trabalho principal'
 gate_stderr '#580 D1: cp a.txt "$CLAUDE_PROJECT_DIR/f" da a saida da ferramenta Write' \
@@ -2405,6 +2420,30 @@ gcf -C "$R2" worktree add -q -b com-sm "$W2" >/dev/null 2>&1; gcf -C "$W2" submo
 gate "submodulo dentro de worktree linkado passa" 0 "$(j Write file_path "$W2/sm/n.txt" "$W2")"
 gate "submodulo no checkout principal barra" 2 "$(j Write file_path "$R2/sm/n.txt" "$R2")"
 gate "cwd inexistente dentro de repositorio nao vira git quebrado" 0 "$(b "$G13 echo x" "$R/nao-existe")"
+
+echo "== #743: cd/pushd com opcao =="
+gate "743-wt1: subagente, cd -P <principal> && touch f barra" 2 "$(b "cd -P $R && touch f" "$WT")"
+gate "743-wt2: subagente, cd -L -- <principal> && touch f barra" 2 "$(b "cd -L -- $R && touch f" "$WT")"
+gate "743-wt3: subagente, pushd -- <principal> && touch f barra" 2 "$(b "pushd -- $R && touch f" "$WT")"
+# Incerto barra o git; escrita generica depois de cd incerto passa, como `cd $V && touch f` (anterior).
+gate "743-wt4: subagente, cd -@ <principal> && git commit (incerto) barra" 2 "$(b "cd -@ $R && git commit -m x" "$WT")"
+gate "743-wt5: controle, cd -P <worktree> && touch f passa" 0 "$(b "cd -P $WT && touch f" "$WT")"
+gate "743-wt6: PowerShell, cd -L <principal>; New-Item f barra" 2 "$(bp "cd -L $R; New-Item f" "$WT")"
+
+echo
+echo "== #746: cd em pipeline ou em segundo plano nao move o shell =="
+gate "746-wt1: subagente no principal, cd <worktree> & git commit barra (o commit roda no principal)" 2 "$(b "cd $WT & git commit -m x" "$R")"
+gate "746-wt2: subagente no principal, cd <worktree> && true & git commit barra" 2 "$(b "cd $WT && true & git commit -m x" "$R")"
+gate "746-wt3: subagente no principal, cd <worktree> | cat; git commit barra" 2 "$(b "cd $WT | cat; git commit -m x" "$R")"
+gate "746-wt4: subagente no principal, cd <worktree> & echo x > f barra (camada de escrita)" 2 "$(b "cd $WT & echo x > f" "$R")"
+gate "746-wt5: controle, subagente no principal, cd <worktree>; git commit passa" 0 "$(b "cd $WT; git commit -m x" "$R")"
+gate "746-wt6: controle PowerShell, cd <worktree> | Out-Null; git commit passa (o pipeline move)" 0 "$(bp "cd $WT | Out-Null; git commit -m x" "$R")"
+gate "746-wt7: subagente no worktree, cd <principal> | cat; touch f segue barrado (citacao do principal)" 2 "$(b "cd $R | cat; touch f" "$WT")"
+gate "746-wt8: PowerShell no principal, if (\$true) { 1 }; & \$g commit barra (call operator, revisor volta 2)" 2 "$(bp '$g="git"; if ($true) { 1 }; & $g commit -m x' "$R")"
+gate "746-wt9: subagente no worktree, echo x >| <principal>/f barra (>| e escrita)" 2 "$(b "echo x >| $R/f" "$WT")"
+gate "746-wt10: controle, subagente no principal, cd <worktree> >| /dev/null; git commit passa (>| nao e pipeline)" 0 "$(b "cd $WT >| /dev/null; git commit -m x" "$R")"
+gate "746-wt11: PowerShell no principal, if (\$true) { 1 } & \$g commit barra (call operator com so espaco, volta 3)" 2 "$(bp '$g="git"; if ($true) { 1 } & $g commit -m x' "$R")"
+gate "746-wt12: subagente no worktree, cd <principal>\\ ; touch f barra (barra dupla move, 4a volta)" 2 "$(b "cd $R\\\\ ; touch f" "$WT")"
 
 echo "== resultado: $ok ok, $falhou falha(s) =="
 [ "$falhou" = 0 ]

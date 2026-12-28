@@ -46,7 +46,11 @@ const ANCORA_CORPOS_SKILLS = {
   // o destino padrao `resolvida`. Antes, no mesmo dia: a Issue #449 acrescentou a secao
   // "Deixado para depois" e o verbo `destinar`. Antes (2026-10-07): o enxerto da
   // skill `pr` (mattpocock v1.3) acrescentou o template do corpo do PR.
-  fechar: { bytes: 14793, sha256: '829a9869c54d6ec942039039f35a634d8af5748a59a477e48fc693c53e978e0c' },
+  // fechar re-medido em 2026-12-03: a revisao bimestral de dezembro acrescentou de proposito a conferencia
+  // de versao antes do PR e o aviso do CI refeito pelo commit de estado (tarefa 9).
+  // fechar re-medido em 2026-12-27: o fluxo rainforest-conduz-protheus (tarefa 13) acrescentou de proposito
+  // a linha do repo conduzido na secao 4 (copiar o rastro antes de remover o worktree).
+  fechar: { bytes: 16004, sha256: 'ead024d15358b2b7c4a51960d8ae9d22718950589c1d227411645134495be283' },
   // fechar, modo-dev e regua re-medidos em 2026-10-05: a revisao bimestral
   // acrescentou texto de proposito (E4, E25, E27, E30).
   // modo-dev re-medido em 2026-11-13: o fluxo reuso-antes-de-criar (tarefa 10)
@@ -55,11 +59,17 @@ const ANCORA_CORPOS_SKILLS = {
   // acrescentou de proposito o degrau 2b, que aponta para o campo `busca:` do plano.
   // Antes, em 2026-09-30: o fluxo semear-travas (tarefa 9) acrescentou de proposito
   // a linha do substituir.cjs.
-  'modo-dev': { bytes: 15164, sha256: '0bb8052fbadc56addbf9ac484ecc0b479f8e5c23a0727339c456c552981cf1d4' },
+  // modo-dev re-medido em 2026-12-03: a revisao bimestral de dezembro trocou de proposito o mktemp pelo
+  // caminho literal e acrescentou o verbo do pedido (tarefa 9, D9).
+  // modo-dev re-medido em 2026-12-06: o fluxo lente-propostas moveu o despacho para references/despacho.md.
+  'modo-dev': { bytes: 8356, sha256: 'c45e4bd8b00231ee65e70bc000e25c51857f07a1c4ebf40ff74e6842257ea4ef' },
   'montar-corpus': { bytes: 2935, sha256: 'f21d9af8be400bd8222f272b98ece70c1d01c92865e41f418340410b69bb11ab' },
+  // regua re-medido em 2026-12-02: o fluxo enxerto-harness2-obscura (tarefa 3, D5) acrescentou de proposito a saida manter.
+  // regua re-medido de novo em 2026-12-02: volta 2 do revisar (precedencia da Manter na rodada 1 de um refazer).
   // regua re-medido em 2026-10-30: a secao "O que falsificaria esta skill" foi para
   // references/o-que-falsificaria.md (folga no teto de 16 KB, 2.2.2).
-  regua: { bytes: 13304, sha256: '3c932ec1d950fb87edff01ce3932c3aab0b09d53c7606f2738d8f3ab9f0cc2b8' },
+  // regua re-medido em 2026-12-21: enxertos-fork-e-creditos (D8) trouxe o corpo do comando de mesmo nome.
+  regua: { bytes: 15524, sha256: '8efbee770eb9857c473f9be8d1e05ff819470d5913cbb572a492e96b46d8eefc' },
 };
 
 class FalhaContrato extends Error {}

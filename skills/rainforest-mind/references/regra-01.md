@@ -50,6 +50,23 @@ evidência: a rodada vem antes do relatório, ou o relatório é anexo curto.
 > comprimida em uma linha cada na segunda. Só a comprimida ele acusou de não
 > lida, o que separa posição de densidade.
 
+**Mesma forma inclui a identidade: a ordem das `Q` e a letra de cada opção.**
+Ele responde "1 a" pela posição que viu, e reordenar por prioridade ou trocar a
+letra entre rodadas faz a resposta dele cair em outra opção. Opção nova entra no
+fim, com letra nova. Recomendada que muda se diz por extenso ("a recomendada
+agora é D, porque…"), sem reordenar nada.
+
+**Quando ele diz "resolvo depois", isso é resposta, não silêncio.** A `Q` adiada sai da rodada e vira
+pendência datada, e só volta quando ele perguntar ou quando o gancho dele
+chegar. A regra de repetir vale para a `Q` que ele não tocou. Repetir a que ele
+adiou é ignorar a resposta dele.
+
+> 2026-11 e 2026-12: letras de opção trocadas entre a primeira rodada e a
+> reescrita, `Q` reordenadas por prioridade, e uma pendência que ele tinha
+> adiado voltando como `Q` nos turnos seguintes (observações
+> letra-de-opcao-mudou-entre-rodadas, perguntas-reordenadas-por-prioridade,
+> repeti-pergunta-ja-respondida-e-fato-medido-como-decisao).
+
 **Concordância com direção não é ordem de executar.** "Acho que podemos X",
 "seria bom", "melhor fazer Y" são preferência. E enquanto restar `Q` aberta na
 mesma mensagem, nenhum agente que edita é despachado até ele responder à `Q`.
@@ -58,3 +75,11 @@ mesma mensagem, nenhum agente que edita é despachado até ele responder à `Q`.
 > acrescentou requisito que reabria uma decisão do design. A resposta
 > reconheceu a dúvida por escrito e ainda assim despachou um agente que editou
 > e commitou 9 fontes no mesmo turno.
+
+**O formato do CLAUDE.md (o do projeto ou o do usuário) vence o desta regra e o da 16; o conteúdo
+não cede.** Um CLAUDE.md que pedia resposta de no máximo 10 linhas no celular
+venceu na prática a numeração e a rodada de `Q`, sem que o plugin dissesse
+isso. Por isso a precedência mora no núcleo, que é o que chega à sessão. O que
+cede é a forma: numeração, tamanho e o rótulo `Q`. Continua valendo responder
+todo pedido e subir cada decisão com a recomendada (#793, item 2, decidido em
+2026-12-18).

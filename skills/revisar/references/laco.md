@@ -55,7 +55,12 @@ despachos) avisa por `PushNotification`, e fora delas o fluxo segue até o merge
    `SendMessage` — regra 11), base = HEAD do worktree do fluxo, briefing
    original **mais** um bloco `## Achados do último revisor` com a saída do
    passo 2 colada **literal**. Só a última crítica, nunca o histórico das
-   voltas anteriores; nenhuma paráfrase sua (D3).
+   voltas anteriores; nenhuma paráfrase sua (D3). Se o achado volta na **mesma
+   classe** em voltas seguidas, mesmo em outro arquivo, o bloco ganha uma linha
+   sua nomeando a classe, e a volta seguinte pede caso de bateria gerado pela
+   classe (todo contexto em que o padrão aparece), não pela instância. Tapar a
+   forma da última crítica deixa a classe voltar
+   (obs-2026-11-06-revisor-achou-jsx-tres-vezes).
 4. Integre pelo `node scripts/integrar-tarefa.cjs`, que roda o
    `conferir-entrega` e a catraca de mutação (com o flake gravado, seção
    Flaky), feche o `executar` e rode o revisor de novo.
@@ -107,8 +112,8 @@ rodada. Flake de uma volta só fica gravado e o laço segue.
 
 ## Teto de despachos
 
-O hook `hooks/gate-teto-despachos.cjs` conta todo despacho de agente do
-fluxo ativo (inclusive o que a portaria nega) e nega, com exit 2, o despacho
+O hook `hooks/gate-teto-despachos.cjs` conta todo despacho de agente da
+sessão no fluxo ativo (inclusive o que a portaria nega) e nega, com exit 2, o despacho
 que passa do teto. O teto padrão, `max(40, 1,5 × tarefas do plano)`, vale quando
 o plano não declara outro; o plano declara com `teto-despachos: N` no cabeçalho (veja
 `skills/plano/references/teto-despachos.md`). Não há liga/desliga nem
@@ -119,10 +124,15 @@ usuário:
 node scripts/estado.cjs liberar-teto --slug <slug> --motivo "<o que ele disse>"
 ```
 
-Cada liberação soma +10 despachos ao teto e grava o motivo no estado; o
+Sessão nova no mesmo fluxo começa do zero (#812). Cada liberação soma +10
+despachos ao teto de cada sessão e grava o motivo no estado; o
 `--motivo` vazio é recusado. Subagente com despacho negado não pede liberação:
 pare e reporte à janela principal.
 
 **Não protegem**, na ordem do D3: bateria **determinística** que mede a coisa
 errada (é da catraca de mutação, não do flaky) e agente despachado **fora de
 fluxo** (é da portaria; o teto nem o conta).
+
+## Base antes da última volta
+
+Antes de despachar o revisor da última volta, rode `git fetch` e, se a `origin/main` andou nos arquivos do diff, traga-a (merge ou rebase) para a revisão cobrir também a resolução. Trazer a base depois do `revisar ok` faz o `verificar` recusar por código alterado depois da revisão, e custa uma volta inteira (obs-2026-11-07-merge-da-main-depois-do-revisar-custa-uma-rodada).

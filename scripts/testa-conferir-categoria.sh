@@ -53,6 +53,19 @@
 #      (acusa bateria que copia script sem a lib que ele exige) — sensor.
 #      68 e 26 guia desde 2026-11-12: entrou hooks/conta-aviso-sessao.cjs, hook
 #      de SessionStart e UserPromptSubmit (injeta o problema de conta aberto antes do turno) — guia.
+#      69 e 27 guia desde 2026-12-04: entrou hooks/gate-issue-no-pr.cjs, hook de
+#      PreToolUse (nega Issue que cita codigo ja mudado na branch, antes do ato) — guia.
+#      70 e 40 sensor desde 2026-12-04: entrou hooks/aviso-termo-recusado.cjs, hook
+#      de Stop (avisa termo recusado depois do turno, D3) — sensor.
+#      71 e 28 guia desde 2026-12-15: entrou hooks/forma-gates.cjs, hook de
+#      SessionStart e SubagentStart (diz a forma aceita pelos gates antes do ato) — guia.
+#      72 e 41 sensor desde 2026-12-21: entrou hooks/aviso-orquestrador.cjs, hook de PostToolBatch (avisa depois do lote de ferramentas, antes da proxima chamada) — sensor.
+#      73 e 29 guia desde 2026-12-22: entrou hooks/gate-orquestrador.cjs, hook de PreToolUse (recusa uma vez, antes do ato) — guia.
+#      74 e 30 guia desde 2026-12-22: entrou hooks/despachante.cjs, hook de PreToolUse que
+#      roda os 17 gates de shell e escrita (antes do ato) — guia; os 17 gates saíram do
+#      hooks.json e passam a vir de hooks/despachante-gates.json, e o total não os perde.
+#      75 e 42 sensor desde 2026-12-23: entrou scripts/conferir-skill-de-app.cjs,
+#      que confere a forma da skill de verificação de um projeto.
 #   2. peca REAL copiada para arvore temporaria, com a linha de marca apagada,
 #      reprova (exit 1) e NOMEIA o caminho na saida;
 #   3. peca REAL copiada com valor de marca fora do vocabulario (nem guia, nem
@@ -88,23 +101,24 @@ montar_copia() {
   local destino="$1"
   mkdir -p "$destino/hooks" "$destino/scripts" "$destino/vigias"
   cp "$RAIZ/hooks/hooks.json" "$destino/hooks/hooks.json"
+  cp "$RAIZ/hooks/despachante-gates.json" "$destino/hooks/despachante-gates.json"
   cp "$RAIZ"/hooks/*.cjs "$destino/hooks/" 2>/dev/null
   cp "$RAIZ"/scripts/conferir-*.cjs "$destino/scripts/" 2>/dev/null
   cp "$RAIZ/scripts/observar.cjs" "$destino/scripts/observar.cjs"
   cp "$RAIZ"/vigias/*.md "$destino/vigias/" 2>/dev/null
 }
 
-echo "== 1. repositorio real na base — exit 0, 68 pecas, distribuicao 26/39/3 =="
+echo "== 1. repositorio real na base — exit 0, 75 pecas, distribuicao 30/42/3 =="
 S1="$(roda --raiz "$RAIZ")"
 saiu "repositorio real passa (exit 0)" "$(codigo --raiz "$RAIZ")" "0"
-tem  "conta as 68 pecas"               "$S1" "Total de peças varridas: 68"
+tem  "conta as 75 pecas"               "$S1" "Total de peças varridas: 75"
 N_GUIA="$(printf '%s' "$S1" | grep -cF '>  guia')"
 N_SENSOR="$(printf '%s' "$S1" | grep -cF '>  sensor')"
 N_DADO="$(printf '%s' "$S1" | grep -cF '>  dado')"
-if [ "$N_GUIA" = "26" ] && [ "$N_SENSOR" = "39" ] && [ "$N_DADO" = "3" ]; then
-  ok=$((ok+1)); echo "  ok   distribuicao 26 guia / 39 sensor / 3 dado confere"
+if [ "$N_GUIA" = "30" ] && [ "$N_SENSOR" = "42" ] && [ "$N_DADO" = "3" ]; then
+  ok=$((ok+1)); echo "  ok   distribuicao 30 guia / 42 sensor / 3 dado confere"
 else
-  falhou=$((falhou+1)); echo "  FALHA distribuicao: guia=$N_GUIA sensor=$N_SENSOR dado=$N_DADO (esperava 26/39/3)"
+  falhou=$((falhou+1)); echo "  FALHA distribuicao: guia=$N_GUIA sensor=$N_SENSOR dado=$N_DADO (esperava 30/42/3)"
 fi
 
 echo

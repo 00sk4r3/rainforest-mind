@@ -235,15 +235,18 @@ echo "== hooks.json: o hook de ferramentas so dispara em Bash =="
 # `\` e `:` e vira sintaxe quebrada dentro de string de script.
 hjson() { node -e "$1" "$SRC/hooks/hooks.json" 2>&1; }
 
-MATCHER="$(hjson '
-  const h = require(process.argv[1]).hooks;
-  const blocos = (h.PreToolUse || []).filter(b => b.hooks.some(x => x.command.includes("ferramentas-consulta.cjs")));
-  process.stdout.write(blocos.length === 1 ? String(blocos[0].matcher) : "blocos:" + blocos.length);
-')"
+# Desde 2026-12-20 (#811 P1) os gates de shell e escrita rodam dentro de
+# hooks/despachante.cjs, e a tabela deles com o matcher de cada um mora em
+# hooks/despachante-gates.json. O caso confere a tabela, não o hooks.json.
+MATCHER="$(node -e '
+  const t = require(process.argv[1]);
+  const g = t.filter(x => x.arquivo === "hooks/ferramentas-consulta.cjs");
+  process.stdout.write(g.length === 1 ? String(g[0].matcher) : "entradas:" + g.length);
+' "$SRC/hooks/despachante-gates.json" 2>&1)"
 if [ "$MATCHER" = "Bash" ]; then
-  ok=$((ok+1)); echo "  ok   ferramentas-consulta esta em bloco proprio com matcher Bash"
+  ok=$((ok+1)); echo "  ok   ferramentas-consulta esta na tabela do despachante com matcher Bash"
 else
-  falhou=$((falhou+1)); echo "  FALHA matcher do ferramentas-consulta veio '$MATCHER', esperava 'Bash'"
+  falhou=$((falhou+1)); echo "  FALHA matcher do ferramentas-consulta na tabela veio '$MATCHER', esperava 'Bash'"
 fi
 
 OUTROS="$(hjson '
@@ -254,10 +257,12 @@ OUTROS="$(hjson '
 # Sete desde 2026-09-12: o gate-mensagem-commit.cjs (D2 do absorver-plugin-terceiro)
 # entrou no mesmo bloco sem matcher, atras do gate-git-verificacao.cjs. Oito no
 # mesmo dia: o gate-verificador-staged.cjs (D26 do zerar-issues, Issue #235).
-if [ "$OUTROS" = "8" ]; then
-  ok=$((ok+1)); echo "  ok   os oito gates sem matcher estão presentes"
+# Zero desde a #811: cada gate ganhou o matcher das ferramentas que examina, e uma
+# leitura deixou de subir os oito processos (hooks/testa-gates-matcher.cjs fixa o teto).
+if [ "$OUTROS" = "0" ]; then
+  ok=$((ok+1)); echo "  ok   nenhum gate do PreToolUse sem matcher (#811)"
 else
-  falhou=$((falhou+1)); echo "  FALHA gates sem matcher: $OUTROS, esperava 8"
+  falhou=$((falhou+1)); echo "  FALHA gates sem matcher: $OUTROS, esperava 0"
 fi
 
 # `PostToolUse` sobe um processo do SO por evento: 15.331 eventos em oito dias
@@ -379,11 +384,21 @@ igual "(e) contexto-alto-tokens padrao 310 mil" "310000 padrao" "$(chave16 '{}' 
 igual "(e) contexto-alto-tokens do projeto vale" "100000 projeto" "$(chave16 '{"contexto-alto-tokens":100000}' contexto-alto-tokens)"
 igual "(e) contexto-alto-tokens zero vale" "0 projeto" "$(chave16 '{"contexto-alto-tokens":0}' contexto-alto-tokens)"
 igual "(e) contexto-alto-tokens invalido cai no padrao" "310000 padrao" "$(chave16 '{"contexto-alto-tokens":"muito"}' contexto-alto-tokens)"
-igual "(e) idioma padrao null" "null padrao" "$(chave16 '{}' idioma)"
+igual "(e) orquestrador-chamadas padrao 10" "10 padrao" "$(chave16 '{}' orquestrador-chamadas)"
+igual "(e) orquestrador-chamadas do projeto vale" "5 projeto" "$(chave16 '{"orquestrador-chamadas":5}' orquestrador-chamadas)"
+igual "(e) orquestrador-chamadas zero vale" "0 projeto" "$(chave16 '{"orquestrador-chamadas":0}' orquestrador-chamadas)"
+igual "(e) orquestrador-chamadas texto cai no padrao" "10 padrao" "$(chave16 '{"orquestrador-chamadas":"muitas"}' orquestrador-chamadas)"
+igual "(e) orquestrador-chamadas negativo cai no padrao" "10 padrao" "$(chave16 '{"orquestrador-chamadas":-1}' orquestrador-chamadas)"
+igual "(e) orquestrador-contexto-tokens padrao 120 mil" "120000 padrao" "$(chave16 '{}' orquestrador-contexto-tokens)"
+igual "(e) orquestrador-contexto-tokens do projeto vale" "150000 projeto" "$(chave16 '{"orquestrador-contexto-tokens":150000}' orquestrador-contexto-tokens)"
+igual "(e) orquestrador-contexto-tokens zero vale" "0 projeto" "$(chave16 '{"orquestrador-contexto-tokens":0}' orquestrador-contexto-tokens)"
+igual "(e) orquestrador-trava padrao ligada" "true padrao" "$(chave16 '{}' orquestrador-trava)"
+igual "(e) orquestrador-trava desligada no projeto vale" "false projeto" "$(chave16 '{"orquestrador-trava":false}' orquestrador-trava)"
+igual "(e) idioma padrao portugues (D8)" '"português do Brasil" padrao' "$(chave16 '{}' idioma)"
 igual "(e) idioma do projeto vale" '"português do Brasil" projeto' "$(chave16 '{"idioma":"português do Brasil"}' idioma)"
 LONGO="$(node -e 'process.stdout.write(JSON.stringify({idioma:"x".repeat(61)}))')"
-igual "(e) idioma com 61 caracteres cai no padrao" "null padrao" "$(chave16 "$LONGO" idioma)"
-igual "(e) idioma vazio cai no padrao" "null padrao" "$(chave16 '{"idioma":""}' idioma)"
+igual "(e) idioma com 61 caracteres cai no padrao" '"português do Brasil" padrao' "$(chave16 "$LONGO" idioma)"
+igual "(e) idioma vazio cai no padrao" '"português do Brasil" padrao' "$(chave16 '{"idioma":""}' idioma)"
 igual "(e) aviso-fluxo padrao true" "true padrao" "$(chave16 '{}' aviso-fluxo)"
 igual "(e) aviso-fluxo desligado no projeto" "false projeto" "$(chave16 '{"aviso-fluxo":false}' aviso-fluxo)"
 igual "(e) subagente-sem-instalar padrao true" "true padrao" "$(chave16 '{}' subagente-sem-instalar)"

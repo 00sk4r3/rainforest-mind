@@ -54,15 +54,14 @@
  * O arquivo `.rainforest-gate-off` deixou de ser lido (#417).
  */
 
-const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
-const { caminhoExecutavel } = require(path.join(__dirname, "lib", "resolver-executavel.cjs"));
-const { cwdPorSegmento, segmentosComAspas } = require("./lib/cwd-efetivo.cjs");
+const { gitDeHook } = require(path.join(__dirname, "lib", "resolver-executavel.cjs"));
+const { cwdPorSegmento, segmentosComAspas, dialetoDoWrapper, emLeituraAntiga } = require("./lib/cwd-efetivo.cjs");
 const {
   tokensComAspas, ehComando, posicaoDeComando, textoAPartir, desempacotarWrapperDeString,
 } = require("./lib/tokens-comando.cjs");
-const { mascararCorposDeHeredoc } = require("./lib/heredoc.cjs");
+const { mascararCorposDeHeredoc, tetoDoAnalisado, mensagemDoTeto } = require("./lib/heredoc.cjs");
 
 // Flags globais do git que consomem o token seguinte (`git -C <dir> add`).
 const FLAG_COM_VALOR = new Set([
@@ -81,14 +80,9 @@ const PATHSPEC_TOTAL = new Set([".", "./", ":/", "*"]);
  * primeira linha, que nao tem espaco a esquerda e nao expunha o defeito.
  */
 function git(dir, args, { cru = false } = {}) {
-  try {
-    const s = execFileSync(caminhoExecutavel("git"), ["-C", dir, ...args], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    });
-    return cru ? s.replace(/\r?\n+$/, "") : s.trim();
-  } catch {
-    return null;
-  }
+  const s = gitDeHook(dir, args);
+  if (s === null) return null;
+  return cru ? s.replace(/\r?\n+$/, "") : s.trim();
 }
 
 /**
@@ -100,8 +94,8 @@ function git(dir, args, { cru = false } = {}) {
  * cada um cortaria a linha num lugar diferente perto de `;`/`&&` dentro de
  * aspas. Antes era `cmd.split(/\|\||&&|[;|\n]/)`, sem respeitar aspas.
  */
-function segmentos(cmd) {
-  return segmentosComAspas(cmd);
+function segmentos(cmd, ehPowerShell, opcoes = {}) {
+  return segmentosComAspas(cmd, ehPowerShell, opcoes);
 }
 
 /**
@@ -170,7 +164,94 @@ function analisaGit(toksComAspas) {
 // `hooks/lib/heredoc.cjs` (importada acima) para `gate-mensagem-commit.cjs`
 // poder reusar a mesma mascara sem duplicar a logica.
 
-function analisaSegmentoGit(segTexto, ferramenta) {
+// #736 (D3): `dialeto` e o do texto do segmento (o da ferramenta no topo, o do
+// wrapper no texto desempacotado), e segmenta o interno com o dialeto do wrapper.
+// Revisao 9: o inicio de cada segmento no texto era recalculado do zero a cada segmento
+// (quadratico: 4.500 linhas `(x). a` levavam 4,3 s; 14.000, 43 s). Fica guardado por `segs`.
+const inicioDosSegmentos = new WeakMap();
+function inicioDoSegmento(texto, segs, idx) {
+  let c = inicioDosSegmentos.get(segs);
+  if (!c || c.texto !== texto) { c = { texto, de: [0] }; inicioDosSegmentos.set(segs, c); }
+  while (c.de.length <= idx) {
+    const k = c.de.length - 1;
+    const t = String(segs[k]).trim();
+    const p = texto.indexOf(t, c.de[k]);
+    c.de.push(p !== -1 ? p + t.length : c.de[k]);
+  }
+  return c.de[idx];
+}
+
+// Revisao 9: o regex `/\bcase\b[\s\S]*\bin\b[\s\S]*\besac\b/` era cubico num texto com `case in`
+// repetido e sem `esac` (57 s com 24 KB). Mesma pergunta, em tres buscas lineares: o primeiro
+// `case`, o primeiro `in` depois dele e algum `esac` depois desse.
+function temCaseComEsac(texto) {
+  const c = /\bcase\b/.exec(texto);
+  if (!c) return false;
+  const reIn = /\bin\b/g;
+  reIn.lastIndex = c.index + 4;
+  const i = reIn.exec(texto);
+  if (!i) return false;
+  const reEsac = /\besac\b/g;
+  reEsac.lastIndex = i.index + 2;
+  return reEsac.test(texto);
+}
+
+/**
+ * #790 (D7): o `.` so e `source` em posicao de comando. O segmento que comeca por
+ * `.` nao e lido como `source` quando o `.` nao tem argumento (`.` sozinho e
+ * erro no bash) ou quando ele vem colado a um `)` (prosa: `(x). A tabela`; no bash,
+ * `(x). A` e erro de sintaxe). Medido em 2026-12-10: 79 dos 104 bloqueios novos da
+ * inversao da mascara eram essas duas formas. O `source` nao ganha a excecao.
+ * Segmento que nao se acha no texto conta como posicao de comando (falha fechada).
+ */
+function ehPontoForaDePosicaoDeComando(texto, segs, idx) {
+  const seg = String(segs[idx]);
+  const corpo = seg.trim();
+  if (corpo !== "." && !/^\.\s/.test(corpo)) return false;
+  if (corpo === ".") return true;
+  const de = inicioDoSegmento(texto, segs, idx);
+  const pos = texto.indexOf(corpo, de);
+  if (pos === -1) return false;
+  // So o `)` colado ao `.` (`(x). A`), e nunca com `case ... in ... esac` no texto:
+  // `a). t.sh` depois de um padrao de `case` e posicao de comando. A palavra `case` em
+  // prosa (`In this case the value in`) nao basta: sem `esac` o bash nao executa o `case`.
+  if (temCaseComEsac(texto)) return false;
+  if (!(pos > 0 && texto[pos - 1] === ")")) return false;
+  return parenteseDeProsa(texto, pos - 1);
+}
+
+// O `(` que casa com o `)` de `fim` abre um parentese de prosa: nao e `$(`, `<(`, `>(` nem
+// extglob (`$(true). t.sh` vira `. t.sh` no bash), e o miolo nao tem aspa, crase, contrabarra,
+// quebra de linha, `$`, `{`, `}` nem `#`, que poderiam esconder um `(` ou `)` do casamento
+// (`$(echo ${x#(}). t.sh`). Na duvida, falso.
+// Revisao 10: a varredura para tras a cada `). ` era quadratica com parenteses aninhados
+// (`a ( a ( ... x ). a ). a`: 47 s com 98 KB). O casamento e feito numa passada so por texto,
+// com pilha, e guarda a ultima posicao de caractere que invalida a prosa. Mesma resposta da
+// varredura: o `(` que casa com o `)` de `fim`, sem caractere invalido entre os dois.
+const RUINS_NA_PROSA = "\n\r\"'`\\${}#";
+let casamentoDeProsa = { texto: null, par: null, ultimoRuim: null };
+function parenteseDeProsa(texto, fim) {
+  if (casamentoDeProsa.texto !== texto) {
+    const par = new Int32Array(texto.length).fill(-1);
+    const ultimoRuim = new Int32Array(texto.length);
+    const pilha = [];
+    let ruim = -1;
+    for (let k = 0; k < texto.length; k += 1) {
+      const c = texto[k];
+      if (RUINS_NA_PROSA.includes(c)) ruim = k;
+      ultimoRuim[k] = ruim;
+      if (c === "(") pilha.push(k);
+      else if (c === ")" && pilha.length > 0) par[k] = pilha.pop();
+    }
+    casamentoDeProsa = { texto, par, ultimoRuim };
+  }
+  const abre = casamentoDeProsa.par[fim];
+  if (abre === undefined || abre < 0) return false;
+  if (casamentoDeProsa.ultimoRuim[fim] >= abre) return false;
+  return abre === 0 || !/[$<>@!*+?=(]/.test(texto[abre - 1]);
+}
+
+function analisaSegmentoGit(segTexto, ferramenta, dialeto = ferramenta === "PowerShell" ? "powershell" : "bash") {
   const g = analisaGit(tokensComAspas(segTexto));
   if (g) return g;
   const toks = tokensComAspas(segTexto);
@@ -179,8 +260,9 @@ function analisaSegmentoGit(segTexto, ferramenta) {
   const { interno, ilegivel } = desempacotarWrapperDeString(textoAPartir(toks, pos), { ferramenta });
   if (ilegivel) return { incerto: true };
   if (interno !== null) {
-    for (const sub of segmentosComAspas(interno)) {
-      const r = analisaSegmentoGit(sub, ferramenta);
+    const dInterno = dialetoDoWrapper(toks[pos].v, dialeto);
+    for (const sub of segmentosComAspas(interno, dInterno === "powershell" && !emLeituraAntiga(), { dialeto: dInterno })) {
+      const r = analisaSegmentoGit(sub, ferramenta, dInterno);
       if (r && (r.incerto || motivoDe(r))) return r;
     }
   }
@@ -300,6 +382,29 @@ function bloqueia(motivo, dir, quem, segmento) {
   process.exit(2);
 }
 
+/** Quantos alvos diferentes (`git -C`, `cd`) o gate consulta numa chamada. */
+const MAX_ALVOS = 10;
+let avisouTeto = false;
+
+/** Raiz do repositorio de `dir`, ou null quando o staging em massa ali nao barra. */
+function raizQueBarra(dir) {
+  const gitDir = git(dir, ["rev-parse", "--git-dir"]);
+  if (gitDir === null) {
+    // Fora de repo git o comando falha sozinho. Mas se o git nao respondeu por
+    // ambiente quebrado, o gate libera FALANDO — foi liberar calado que fez a
+    // bateria do gate-worktree passar verde testando nada, em 2026-08-09.
+    if (git(process.cwd(), ["--version"]) === null) {
+      process.stderr.write(
+        `[gate-staging-total] git nao respondeu para '${dir}' — gate INATIVO nesta chamada.\n`
+      );
+    }
+    return null;
+  }
+  // Worktree linkado e isolado: so o dono escreve la, nao ha alheio para varrer.
+  if (gitDir.replace(/\\/g, "/").includes("/worktrees/")) return null;
+  return git(dir, ["rev-parse", "--show-toplevel"]) || dir;
+}
+
 function main() {
   let ev;
   try {
@@ -323,69 +428,113 @@ function main() {
   if (ev.tool_name !== "Bash" && ev.tool_name !== "PowerShell") process.exit(0);
   const cmd = (ev.tool_input || {}).command;
   if (typeof cmd !== "string") process.exit(0);
-
-  let motivo = null;
-  let dirC = null;
-  let indiceSegmento = null;
-  // Issue #261 (segundo sintoma da #258): o -C explicito de um segmento
-  // ANTERIOR (ex.: `git -C <outro-repo> add f2.txt; iex "$cmd"`) nao pode
-  // sumir so porque o segmento que efetivamente bloqueou (o `iex` ilegivel)
-  // nao tem -C proprio. Guarda o ultimo -C visto em QUALQUER segmento git,
-  // mesmo quando aquele segmento sozinho nao bloqueia (`motivoDe` null).
-  let ultimoDirC = null;
-  // D1 (zerar-issues-4): remover corpos de heredoc nao-interpretador ANTES de segmentar
-  const cmdParaAnalise = mascararCorposDeHeredoc(cmd);
-  const segs = segmentos(cmdParaAnalise);
-  for (let idx = 0; idx < segs.length; idx += 1) {
-    const g = analisaSegmentoGit(segs[idx], ev.tool_name);
-    if (!g) continue;
-    if (g.dirC) ultimoDirC = g.dirC;
-    if (g.incerto) {
-      motivo = "comando dinamico (eval/bash -c/Invoke-Expression/iex/pwsh -Command/cmd /c) com " +
-        "conteudo nao resolvivel — pode esconder git add -A/commit -a";
-      dirC = ultimoDirC;
-      indiceSegmento = idx;
-      break;
+  if (ev.tool_name === "Bash") {
+    // D14: corpo de heredoc analisado acima do teto barra antes de qualquer segmentacao.
+    const tetoHeredoc = tetoDoAnalisado(cmd);
+    if (tetoHeredoc.excede) {
+      process.stderr.write("BLOQUEADO pelo gate de staging total do rainforest-mind.\n\n" + mensagemDoTeto(tetoHeredoc));
+      process.exit(2);
     }
-    const m = motivoDe(g);
-    if (m) { motivo = m; dirC = g.dirC; indiceSegmento = idx; break; }
   }
-  if (!motivo) process.exit(0);
 
+  // Na leitura antiga (D4), chama o segmentador sem o PowerShell, como a base.
+  const ehPowerShell = ev.tool_name === "PowerShell" && !emLeituraAntiga();
   // H1 (rodada 5, lote 3): resolve o cwd efetivo NO SEGMENTO onde o `git
   // add`/`commit` apareceu, nao o cwd FINAL da linha inteira. Antes disto,
   // `git add -A && cd <worktree>` no principal fazia o `add` de verdade no
   // principal, mas o cwd FINAL (depois do `cd`) caia no worktree, e o gate
   // liberava lendo o lugar errado — o mesmo defeito do H1 no ramo de CLI do
-  // `gate-worktree.cjs`. `dirC` (git -C) vence sempre — nao ha `cd` antes de
-  // `git -C`, e `-C` e explicito. `incerto` (cd variavel, subshell, `~` no
-  // comeco, `popd` sem `pushd`) = conservadorismo: usa o cwd inicial, evitando
-  // decidir por adivinhacao.
-  const porSegmento = cwdPorSegmento(cmdParaAnalise, cwdDoEvento);
-  const doSegmento = porSegmento[indiceSegmento] || { cwd: cwdDoEvento, incerto: true };
-  const dir = dirC || (doSegmento.incerto ? cwdDoEvento : doSegmento.cwd);
-  const gitDir = git(dir, ["rev-parse", "--git-dir"]);
-  if (gitDir === null) {
-    // Fora de repo git o comando falha sozinho. Mas se o git nao respondeu por
-    // ambiente quebrado, o gate libera FALANDO — foi liberar calado que fez a
-    // bateria do gate-worktree passar verde testando nada, em 2026-08-09.
-    if (git(dir, ["--version"]) === null && git(process.cwd(), ["--version"]) === null) {
-      process.stderr.write(
-        `[gate-staging-total] git nao respondeu para '${dir}' — gate INATIVO nesta chamada.\n`
-      );
+  // `gate-worktree.cjs`. `dirC` (git -C) vence o cwd do segmento; o relativo do
+  // primeiro alvo e lido da pasta em que o hook roda, mesmo com `cd` antes.
+  // `incerto` (cd variavel, subshell, `~` no comeco, `popd` sem `pushd`) =
+  // conservadorismo: usa o cwd inicial, evitando decidir por adivinhacao.
+  // #746: na leitura antiga o segmentador e o do bash, mas no PowerShell o pipeline move.
+  // Devolve a raiz do repositorio em que o segmento barra, ou null (fora de repo, worktree linkado).
+  const cwds = new Map();
+  const raizes = new Map();
+  function ondeBarra(texto, idx, dirC, pulou) {
+    let dir = dirC;
+    // Depois de um alvo pulado, o `-C` relativo tambem segue o `cd` da linha: `cd <worktree> && git add -A &&
+    // git -C . commit -am x` roda no worktree. O primeiro alvo continua julgado como sempre foi.
+    if (!dir || (pulou && !path.isAbsolute(dir))) {
+      if (!cwds.has(texto)) cwds.set(texto, cwdPorSegmento(texto, cwdDoEvento, ehPowerShell, { ferramentaPowerShell: ev.tool_name === "PowerShell" }));
+      const doSegmento = cwds.get(texto)[idx] || { cwd: cwdDoEvento, incerto: true };
+      // Depois de um alvo pulado, "incerto" quase sempre e o proprio alvo: `cd <worktree> && git add -A &&
+      // (git commit -am x)`. Julgar o grupo no diretorio da sessao barraria quem trabalha no worktree isolado.
+      if (pulou && doSegmento.incerto) return null;
+      dir = dirC ? path.resolve(doSegmento.cwdDoShell || doSegmento.cwd, dirC) : doSegmento.incerto ? cwdDoEvento : doSegmento.cwd;
     }
-    process.exit(0);
+    if (raizes.has(dir)) return raizes.get(dir);
+    // Cada alvo novo chama o git. Com 50 `-C` que nao resolvem o hook passaria do prazo dele, e hook que estoura libera
+    // tudo: depois do teto so o diretorio da sessao ainda e consultado, e o gate diz que parou.
+    if (raizes.size >= MAX_ALVOS && dir !== cwdDoEvento) {
+      if (!avisouTeto) process.stderr.write(`[gate-staging-total] mais de ${MAX_ALVOS} alvos sem staging a barrar — os seguintes nao foram conferidos.\n`);
+      avisouTeto = true;
+      return null;
+    }
+    raizes.set(dir, raizQueBarra(dir));
+    return raizes.get(dir);
   }
-  // Worktree linkado e isolado: so o dono escreve la, nao ha alheio para varrer.
-  if (gitDir.replace(/\\/g, "/").includes("/worktrees/")) process.exit(0);
-
-  const toplevel = git(dir, ["rev-parse", "--show-toplevel"]) || dir;
+  // Um texto, uma passada: segmenta e procura o primeiro segmento que barra. O segmento cujo alvo nao
+  // barra (`ondeBarra` nulo) nao encerra a busca (#846 D6): `git -C nao_existe add -A` escondia o
+  // `git add -A` da linha seguinte.
+  function procurarMotivo(texto) {
+    // Issue #261 (segundo sintoma da #258): o -C explicito de um segmento
+    // ANTERIOR (ex.: `git -C <outro-repo> add f2.txt; iex "$cmd"`) nao pode
+    // sumir so porque o segmento que efetivamente bloqueou (o `iex` ilegivel)
+    // nao tem -C proprio. Guarda o ultimo -C visto em QUALQUER segmento git,
+    // mesmo quando aquele segmento sozinho nao bloqueia (`motivoDe` null).
+    let ultimoDirC = null;
+    let pulou = false;
+    // `ferramentaPowerShell`: o mesmo corte que `cwdPorSegmento` faz abaixo (o `&` depois de `}`).
+    const segs = segmentos(texto, ehPowerShell, { ferramentaPowerShell: ev.tool_name === "PowerShell" });
+    for (let idx = 0; idx < segs.length; idx += 1) {
+      if (ehPontoForaDePosicaoDeComando(texto, segs, idx)) continue;
+      const g = analisaSegmentoGit(segs[idx], ev.tool_name);
+      if (!g) continue;
+      if (g.dirC) ultimoDirC = g.dirC;
+      if (g.incerto) {
+        const toplevel = ondeBarra(texto, idx, ultimoDirC, pulou);
+        if (toplevel) return {
+          motivo: "comando dinamico (eval/bash -c/Invoke-Expression/iex/pwsh -Command/cmd /c) com " +
+            "conteudo nao resolvivel — pode esconder git add -A/commit -a",
+          toplevel, segmento: segs[idx],
+        };
+        pulou = true;
+        continue;
+      }
+      const m = motivoDe(g);
+      if (!m) continue;
+      const toplevel = ondeBarra(texto, idx, g.dirC, pulou);
+      if (toplevel) return { motivo: m, toplevel, segmento: segs[idx] };
+      pulou = true;
+    }
+    return null;
+  }
+  // D1 (zerar-issues-4): remover corpos de heredoc que sao dado ANTES de segmentar.
+  // #737 (D1): a classe do destino decide; o corpo `naoshell` fica so com os trechos git.
+  const cmdParaAnalise = mascararCorposDeHeredoc(cmd, { scriptNaoShell: true });
+  // #737 (D9): segunda passada, com o corpo `analisado` lido so pelos trechos git --
+  // `awk -f`, `sed -f`, `lua`, `php` levam o `git add -A` dentro de string de
+  // outra linguagem, que a leitura como shell nao ve. O comprimento nao muda.
+  const cmdSoGit = mascararCorposDeHeredoc(cmd, { scriptNaoShell: true, soGitNoAnalisado: true });
+  // #846 (D6): as mesmas duas, com a chave e o separador da mensagem como estao no script. Trocados por
+  // `_`, o "-A" de `git add {dir} -A` aparece, mas o de `git add -A{x}` some. Barra se qualquer uma barrar.
+  const intactas = { scriptNaoShell: true, chavesIntactas: true };
+  const leituras = new Set([
+    cmdParaAnalise, cmdSoGit,
+    mascararCorposDeHeredoc(cmd, intactas), mascararCorposDeHeredoc(cmd, { ...intactas, soGitNoAnalisado: true }),
+  ]);
+  let achado = null;
+  for (const texto of leituras) if ((achado = procurarMotivo(texto))) break;
+  if (!achado) process.exit(0);
 
   bloqueia(
-    motivo, toplevel,
+    achado.motivo, achado.toplevel,
     ev.agent_id ? `${ev.agent_type || "?"} (${ev.agent_id})` : "janela principal",
-    segs[indiceSegmento],
+    achado.segmento,
   );
 }
 
-main();
+// #736 (D4): a leitura nova e a antiga do segmentador; barra se qualquer uma barrar.
+require("./lib/duas-leituras.cjs").rodarComDuasLeituras(main);

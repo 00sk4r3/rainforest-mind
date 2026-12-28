@@ -10,13 +10,547 @@ que existe delas é o commit de release (`git log --grep="^Versao "`), e reescre
 29 releases de memória produziria nota bonita e errada. Versão nova daqui em diante
 entra aqui no mesmo commit que sobe o `version` do `plugin.json`.
 
-## 2.15.2 — 2026-11-22
+## 2.47.0 — 2026-12-28
 
-- **O plugin deixa de ser habilitado pelo repositório.** O `.claude/settings.json` da 2.15.1 saiu: a instalação agora é global (escopo user), pelo setup script do ambiente de nuvem e por `claude plugin install` no computador. Nada muda no comportamento do plugin.
+Issue que você decidiu não fazer agora fecha sem inventar critério de pronto.
 
-## 2.15.1 — 2026-11-16
+- **Cancelar é uma saída própria.** `fechar-issue.cjs <n> --cancelada --motivo "<por quê>"` comenta o motivo e fecha a Issue como "not planned". Antes o script só conhecia entrega provada: para cancelar, era preciso escrever um critério falso no corpo, e a Issue saía como concluída. As recusas do gate e do script passam a mostrar essa forma.
 
-- **Sessão nova neste repositório já abre com o plugin.** O `.claude/settings.json` registra o marketplace `00sk4r3/rainforest-mind` e liga `rainforest-mind@rainforest-mind`, então sessões do Claude Code abertas aqui — inclusive na nuvem, que começam num container limpo — carregam o plugin sem `claude plugin install`. Nada muda no comportamento do plugin.
+## 2.46.2 — 2026-12-28
+
+A abertura de repositório conduzido não perde mais o aviso de quem conduz.
+
+- **Aviso que sumia com a máquina ocupada.** O hook que diz que o rainforest conduz o repositório, e que a ordem de usar `/protheus:trabalhar` não vale ali, tinha 5 segundos para responder. Abrindo várias sessões, ele passava disso, era cortado calado e ficava só a ordem do outro plugin. Agora tem 30 segundos. As formas de commit, merge e PR que os gates aceitam saem no mesmo aviso e deixam de sumir junto.
+
+## 2.46.1 — 2026-12-27
+
+O território não casa mais por arquivo que o git ignora, nem cobra configuração para fonte de outra linguagem.
+
+- **Cache e anexo não contam.** A detecção por extensão varria o disco: um fonte guardado pelo editor em `.vscode/`, ou um anexo baixado numa pasta ignorada, bastava para um projeto que nada tem de Protheus ser tratado como Protheus. Agora só contam os arquivos versionados e os novos que o `.gitignore` não cobre, inclusive os de submódulo e de clone aninhado. Fora de repositório git, nada muda.
+- **Fonte de outra linguagem não para o `verificar`.** Num repositório que só tem um exemplo ADVPL, conferir um `.py` saía com erro pedindo a variável do lint. Comando do território que declara `extensoes` agora só aparece, e só cobra a variável, para fonte com uma delas.
+
+## 2.46.0 — 2026-12-27
+
+O rainforest passa a conduzir repositório Protheus, do design ao PR, quando o plugin do território traz um mapa que declara condução. Sem esse mapa instalado, nada muda.
+
+- **Um fluxo só.** O trabalho começa em `/rainforest-mind:brainstorm`. O agente ADVPL do plugin escreve o fonte e o revisor ADVPL confere antes de compilar; planejar, revisar com veredito, verificar e fechar ficam com o rainforest.
+- **O time continua vendo o que já via.** Design, plano, gates e evidências vão para `docs/plans` no formato atual. O estado do fluxo fica fora do git do repositório.
+- **O que você roda de diferente.** `estado.cjs iniciar --pasta <cliente>` escolhe a pasta quando há mais de uma. `plano-time.cjs gerar` escreve o `-plan.md`, `gates-time.cjs` é o único que grava o `.gates.json`, e `rastro-local.cjs copiar` guarda o estado antes de o worktree sair.
+- **Duas respostas suas ficam na máquina.** `territorio.cjs local gravar` guarda se você dispensa PROBAT e quais ambientes são seus. Nos seus, compilar e publicar não pedem autorização; em qualquer outro, pedem.
+- **Fonte ADVPL só pelo agente certo.** Quem grava `.prw`, `.prx`, `.tlpp` e `.ch` é o agente ADVPL do plugin. É regra de despacho: o fechamento da execução cobra que esse agente seja declarado como evidência, mas nenhum gate barra a gravação por outro.
+- **Aviso de código sem fluxo vê Flutter.** Arquivo `.dart` entra na lista, em qualquer repositório com fluxo.
+
+## 2.45.6 — 2026-12-26
+
+O gate de Issue reconhece o PR que já foi mergeado (#862).
+
+- **Issue depois do merge por squash passa.** O squash cria um commit novo na branch padrão, e o gate continuava lendo os arquivos do PR como mudança em curso: recusava a Issue de um achado deixado para depois. Agora, o arquivo cuja versão já entrou na branch padrão não conta, mesmo que ela tenha mudado de novo. Arquivo com versão que ainda não entrou, edição sem commit ou PR revertido continua recusado.
+- A recusa lembra do `git fetch origin`, porque o gate só enxerga o merge depois dele.
+
+## 2.45.5 — 2026-12-24
+
+A trava do orquestrador entende o code mode.
+
+- **Cada script conta como uma chamada.** Antes, cada `Bash` ou `Read` de dentro do script contava como uma chamada ao modelo: a trava disparava cedo e recusava comandos no meio do script, várias vezes seguidas. Agora a conta é a de mensagens do modelo, e o aviso usa a mesma conta.
+- **A recusa cai no script inteiro**, antes de ele começar, uma vez por sequência; repetir passa. Um script só de leitura também pode ser recusado uma vez.
+- Fora do code mode, nada muda.
+
+## 2.45.4 — 2026-12-24
+
+O gate de staging lê melhor o git chamado por lista dentro de script Python, Ruby ou JS (#846).
+
+- **Dois comandos na mesma linha.** `s.run(['git','status']); s.run(['git','add','-A'])` passava, porque os dois eram lidos como um só. Agora barra, e também a lista de listas (`[['git','status'],['git','add','-A']]`) e o `&&` dentro da string. Mensagem de commit que cita `git add -A` numa string só continua passando, na mesma linha do `git commit`, também com aspa escapada ou apóstrofo emendado (`'don'\''t'`). Em troca, passa a barrar o `git add -A` citado depois de outro `git` na mesma linha, como já barrava sozinho: num texto, num comentário ou numa mensagem montada por concatenação (`msg + ' (git add -A)'`). A f-string do Python dentro de lista, que não era lida, agora é.
+- **Interpolação e pontuação não escondem o que vem depois.** `git add {dir} -A` dentro de um script e `['git','commit','-m','notas; fim','-a']` passavam, porque a chave e o `;` partiam o comando. Agora barram.
+- **Alvo que não conta não encerra mais a busca.** Em `git -C pasta_que_nao_existe add -A; git add -A` o gate parava no primeiro, que falha sozinho, e não via o segundo. Agora barra, e também quando o primeiro é num worktree isolado (`git -C <worktree> add -A; git add -A`). O grupo ou bloco depois do worktree, `cd <worktree> && git add -A && (git commit -am x)`, continua passando, e o `git -C .` depois dele também. Depois de dez alvos que não contam, só a pasta da sessão ainda é conferida, e o gate avisa.
+- **`cwd: '.'` não é mais caminho.** `spawnSync('git', ['add','a.txt'], {cwd: '.'})` era barrado como `git add .`. O valor de uma opção agora é pulado, e `{cwd: 'x', args: ['add','-A']}`, que passava, barra. Em Ruby sem parênteses (`system 'git', 'add', 'a.txt', chdir: '.'`) ainda barra; com parênteses, passa.
+- **Frase que termina em `/git` não é mais o programa.** `print('veja a pasta docs/git', ['add','-A'])` era barrado. Em troca, caminho relativo com espaço (`'meu dir/git'`) deixa de ser reconhecido.
+- **Comentários seguidos não travam mais o gate.** Um script com 28 comentários `/* */` em sequência levava 10 s para ser lido, e o tempo dobrava a cada comentário a mais. Também ficou em linha reta o custo de um script com milhares de `git` antes ou dentro de comentários de linha, que levava 9 s ou mais em 128 KB.
+
+## 2.45.3 — 2026-12-23
+
+O aviso de um gate que deixa o comando passar agora aparece.
+
+- **Aviso com exit 0 chega à tela e ao Claude (#851).** O harness descarta o stderr de hook que libera, então avisos como `gate INATIVO nesta chamada` não eram lidos por ninguém. O despachante agora também os entrega em JSON, em `systemMessage` e `additionalContext`. O veredito e a permissão do comando não mudam.
+- **`ferramentas-consulta` não confunde mais palavra do shell com executável (#853).** `for`, `n=1;`, `$((...))`, `[[ ... ]]`, lista `a=(...)`, função da própria linha e corpo de heredoc saem calados, e o comando de dentro deles é o conferido. Caminho absoluto se confere no disco, e caminho relativo não gera aviso. Medido sobre os cerca de 21 mil comandos dos últimos 7 dias, extraídos de novo com o código novo: de 1.637 avisos para 22.
+- **`gate-mensagem-commit` lê `-F /c/...` do Git Bash.** No Windows ele não achava o arquivo e ficava inativo. Quando o arquivo não existe mesmo, o aviso sai uma vez só e diz o que fazer.
+
+## 2.45.2 — 2026-12-23
+
+O gate de mensagem de commit não desiste mais em silêncio.
+
+- **`gate-mensagem-commit` avisa quando não consegue medir o stage (#849).** Se o `git diff --cached` falha dentro de um repositório (índice corrompido, config inválida, git interrompido), o commit passa como antes, mas o stderr diz `gate INATIVO nesta chamada`, com a etapa, o status, o sinal e o código da falha ao rodar o git (ex.: `ETIMEDOUT`). Fora de repositório ele continua mudo.
+
+## 2.45.1 — 2026-12-23
+
+Só registro; nada muda no uso.
+
+- **As varreduras antigas em `docs/rainforest/varredura/` levam só a contagem de ideias.** Elas traziam id e título de ideias do registro pessoal. A forma é a que o `varrer.cjs` grava desde a 2.42.1.
+
+## 2.45.0 — 2026-12-23
+
+Cada projeto pode ter uma skill que diz como subir o app, usá-lo e provar que funcionou.
+
+- **Skill nova `verificacao-por-app` (D1 a D9).** No modo `criar`, ela lê o projeto e gera `.claude/skills/verificar-<app>/`: como subir, conferir, dirigir, provar e limpar, mais um mapa das funcionalidades. A verificação usa banco e porta próprios, nunca os de desenvolvimento, não manda nada para fora da máquina e só encerra o que abriu. A skill gerada é executada uma vez antes da entrega. No modo `manter`, ela confere se o mapa ainda é verdade e termina em `limpo`, `mudou` ou `bloqueado`.
+- **`scripts/conferir-skill-de-app.cjs` (D5)** acha a skill do projeto e confere a forma dela: seções, índice, marcador por preencher e comando que encerra processo por nome.
+- **O `verificar` procura essa skill (D10).** Quando o projeto tem uma, `marcar --estagio verificar --status ok` sem o campo `prova_app` imprime um aviso e grava. É aviso, não trava. Projeto sem a skill não vê diferença.
+
+## 2.44.2 — 2026-12-22
+
+Só teste; nada muda no uso.
+
+- **`hooks/testa-forma-gates.cjs` confere o `git add` da própria caixa.** Se ele falhava, a bateria seguia com o stage vazio e acusava o gate de mensagem de commit. Agora ela diz que o `git add` falhou e com que erro, e mostra o stderr do gate que deixou passar o que devia barrar.
+
+## 2.44.1 — 2026-12-22
+
+A config do repositório não roda mais programa dentro dos gates e dos avisos.
+
+- **O que acontecia.** Os hooks rodam antes de você aprovar o comando, e o git que eles usam para medir o diff obedecia à config do repositório aberto. Uma config maliciosa rodava um programa por ali: `core.fsmonitor`, hook de índice, filtro clean ou process, textconv, `diff.external` (também o de um submódulo), `gpg.program` (por `log.showSignature` ou `branch.sort`) ou a busca de objeto num clone parcial. Onde o comando do git pode rodar um desses programas, os hooks o chamam por uma função só, `gitDeHook`, que os desliga, e listam branch com `for-each-ref`, que não lê o `branch.sort`. O `gate-verificador-staged` continua rodando os verificadores do repositório, que é a função dele.
+- **Gate de publicação confere nome com acento.** Antes, arquivo com acento no nome era pulado sem aviso.
+- **Gate de publicação barra o que não conseguiu ler.** Fora de repositório privado, se o git não entrega um arquivo do commit (clone parcial com objeto faltando), a mensagem diz que ele não foi conferido e como baixar o que falta. Em repositório privado, nada muda.
+- **Arquivo de LFS com a data mexida e o conteúdo igual** pode aparecer como modificado para os gates, porque o filtro fica desligado. Num `git commit -a`, o gate de publicação confere esse arquivo e pode barrar por um conteúdo que não entraria no commit; a mensagem explica o caso. Um `git status` seu atualiza o índice e resolve.
+- **Gate de publicação confere arquivo acima de 1 MB.** Antes, um arquivo desse tamanho no índice era pulado sem aviso.
+- **Despachante no Windows:** variável de ambiente escrita em outra caixa (`rainforest_gate_off`) vale também no modo padrão, como já valia no recuo por processo.
+
+## 2.44.0 — 2026-12-22
+
+Os gates do `PreToolUse` rodam num processo só (#811, P1).
+
+- **`hooks/despachante.cjs`** substitui, no `hooks.json`, as entradas dos 17 gates de shell e de escrita. Ele lê o payload uma vez e roda cada gate num `worker_thread`, todos em paralelo. Uma chamada de `Bash` passou de 15 processos do plugin para 1; `Write` e `Edit` passaram para 1. O bloco `Task|Agent` não mudou.
+- **Nenhum gate mudou.** Cada um continua lendo o próprio stdin e saindo pelo próprio `process.exit`, e continua rodando sozinho como antes. Uma bateria de equivalência compara, caso a caso, a saída do despachante com a de cada gate rodado como processo, byte a byte.
+- **Bloqueio igual ao de antes.** Se algum gate sai 2, a chamada é barrada com as recusas de todos os que barraram. Gate que lança exceção ou estoura o prazo não barra, como o harness faz com hook que falha, e a mensagem diz o nome dele.
+- **Recuo:** `RAINFOREST_DESPACHANTE_OFF=1` faz o despachante rodar cada gate num processo próprio, com a mesma regra de bloqueio.
+- **O que não mudou:** a CPU do node. Cada worker recarrega os módulos do gate, então o custo fica perto de 1,8 s por chamada de `Bash`, como antes. O que caiu foi a criação de processos. Carregar os gates como módulo, para cortar também a CPU, ficou como a ideia `gates-como-modulo-gate-a-gate`.
+- **A trava do orquestrador é a primeira da lista e mantém o prazo de 5 s.** Ela reconhece a própria recusa pelos primeiros 500 caracteres da mensagem: atrás da recusa de outro gate, a marca sairia desse trecho e ela barraria de novo. A entrada da lista aceita `prazoMs`, um prazo por gate.
+- **O prazo alcança o gate parado num programa externo.** Dentro do worker, `spawnSync`, `execFileSync` e `execSync` ficam limitados ao que resta do prazo: um verificador do repositório que trava não segura a recusa dos outros gates.
+
+## 2.43.0 — 2026-12-22
+
+- **A janela principal é barrada uma vez quando trabalha sozinha tempo demais (D1 a D7).** Depois de 10 chamadas seguidas sem despachar agente, com 120 mil tokens de contexto ou mais, o próximo comando de terminal é recusado e a mensagem pede a escolha: despachar, ou repetir a chamada, que passa. O aviso de antes foi seguido de despacho em 7 de 86 vezes. Custo: um processo a mais por comando `Bash` ou `PowerShell` (129 ms na mediana na máquina medida); leitura, busca e edição continuam sem ele.
+- **Chave `orquestrador-trava` (D9).** Padrão ligada; `false` deixa só o aviso. `orquestrador-chamadas` ou `orquestrador-contexto-tokens` em `0` desligam os dois.
+- **Descrição de cinco agentes reescrita (D2, D13).** `executor`, `revisor`, `tester`, `depurador` e `documentador` dizem quando usar e pedem uso proativo, como a doc oficial recomenda.
+
+## 2.42.2 — 2026-12-22
+
+- A elaboração da regra 10 mandava despachar toda task mecânica, contra o núcleo: agora diz que só vai para agente a que passa de 3.000 tokens ou 8 chamadas, e que abaixo disso a janela principal faz.
+- A statusline volta a mostrar em dezembro o prazo que cai em janeiro: data `DD/MM` sem ano era lida sempre no ano corrente, virava data passada e o alarme não acendia.
+
+## 2.42.1 — 2026-12-21
+
+- **A varredura do `brainstorm` não grava mais título de ideia em arquivo versionado (#838).** O `varrer.cjs` punha o `id` e o título das ideias que casavam em `docs/rainforest/varredura/<slug>.txt`, que vai para o git. Agora eles saem só no terminal, e o arquivo leva a contagem. As varreduras já gravadas não mudam: se o seu repositório é público, confira essa pasta.
+
+## 2.42.0 — 2026-12-21
+
+O orquestrador passa a despachar por número de chamadas, não só por tamanho. A 2.40.0 não saiu: estava reservada para o despachante único, que saiu na 2.44.0.
+
+- **A regra 10 conta chamadas (D1, D11, D12).** Tarefa de umas 8 chamadas ou mais, inclusive de leitura e busca, vai para agente. O critério de 3.000 tokens continua. O núcleo injetado ficou 3 B menor (5918 B).
+- **Um hook avisa quando a janela principal passa de 10 chamadas seguidas sem despachar, com contexto de 120 mil tokens ou mais (D2 a D7, D9).** Ele roda no evento `PostToolBatch`, um processo por chamada ao modelo, e só avisa. Repete a cada 10 chamadas; despacho de `Agent` e pedido novo zeram a conta.
+- **Duas chaves de config (D8).** `orquestrador-chamadas` (padrão 10) e `orquestrador-contexto-tokens` (padrão 120000). `0` em qualquer uma desliga o aviso.
+- **Relatório da medição (D14).** `docs/rainforest/relatorios/2026-12-21-orquestrador-vs-agentes.md`.
+
+## 2.41.0 — 2026-12-21
+
+O que a revisita ao fork [rainforest-e](https://github.com/johnworkson/rainforest-e) e aos repositórios creditados trouxe de útil.
+
+- **A catraca de mutação lê a linha final do pytest (D1).** Mutação que falhava rápido com `1 failed, 4 passed in 2.31s` saía como "suspeita de corte de shell".
+- **A recusa da catraca diz a causa (D2).** O fechamento separa mutante sobrevivente, tarefa sem medição e bateria que o ambiente não rodou, com o número das tarefas. O exit code não mudou.
+- **O gate de mensagem de commit aceita leitura do git e caminho entre aspas antes do commit por heredoc (D3).** `git status --short && git commit -F - <<'EOF'` passa e a mensagem é conferida. Nessa forma, as opções do `git commit` e do `git push` agora vêm de lista fechada: no commit, `-q`, `-s`, `-a`, `-v`, `-S`, `--allow-empty`, `--author=<nome>`, `--amend`, `--no-edit`, `--no-gpg-sign` e `--no-post-rewrite`, com a forma longa das curtas; no push, `-u`, `-q`, `--force-with-lease`, `--tags` e `--set-upstream`. Qualquer outra passava e agora pede `-F <arquivo>`, como `--no-verify`, `--fixup`, `--date`, `--force`, `--delete` e `--dry-run`.
+- **`git commit --amend` com `-m` ou `-F` tem a mensagem conferida (D4).** Antes, um assunto de 126 colunas passava. `--amend` sozinho, `--no-edit`, `-C` e `-c` continuam passando.
+- **O gate mede o repositório do `cd` da linha (D5),** não o da sessão. O `git` que ele chama roda com o `core.fsmonitor` desligado, para a config desse repositório não executar programa dentro do hook.
+- **`limpar-worktrees.cjs --remover` não apaga mais arquivo ignorado pelo git (D6).** Worktree com um relatório ou um `.env` ignorado aparece como sujo, com o nome do arquivo. Dependência, saída de build e cache não contam.
+- **O subagente recebe só memória do projeto da sessão e dos que o briefing cita (D7).** O canal do pedido continua mostrando todos os projetos.
+- **Saíram os sete `commands/` com nome de skill (D8):** `arqueologia`, `brainstorm`, `ponte`, `regua`, `semear`, `setup` e `vigiar`. A chamada `/rainforest-mind:<nome>` continua igual, e o texto do comando foi para a skill.
+- **A rodada de perguntas espera a busca terminar (D9),** na regra 16 e no `brainstorm`. O `brainstorm` só fecha com todo fato conferido.
+- **`revisor` e `tester` testam o valor logo abaixo e o logo acima de cada limite (D10),** e cobram que o dublê só faça o que a dependência real faz.
+
+## 2.39.0 — 2026-12-19
+
+Ideia colhida e memória substituída saem do arquivo vivo, sem perda: vão para um arquivo ao lado.
+
+- **`ideias.cjs arquivar`** move para `ideias-arquivo.jsonl`, na mesma pasta de dados, toda ideia com status final: `colhida`, `descartada` ou `unificada`. O `ideias.jsonl` fica só com as abertas (`plantada` e `em-colheita`). Cada linha movida chega ao arquivo igual à original, e se alguma não chegar, o movimento é revertido.
+- **Id arquivado não se replanta nem se edita.** `plantar` recusa um id que está no arquivo. `editar`, `colher`, `descartar`, `unificar` e `reparar` recusam e dizem em qual arquivo a linha está.
+- **Quem lê o histórico lê os dois arquivos:** `listar` com status final ou `todos`, a checagem de id no `plantar`, o `reindexar` (índice de busca das ideias), o `varrer`, o `sugerir-elaboracoes` e a remoção de projeto no `setup`. O `semear` segue lendo só o vivo.
+- **O backup inclui `ideias-arquivo.jsonl`.** Sem isso, o histórico sairia do backup no instante em que fosse arquivado.
+- **`memoria.cjs podar`** move para `rainforest-arquivo.db`, na mesma pasta, as observações substituídas que nenhum resumo vivo do grupo usa, os resumos invalidados e as linhas de `uso_memoria` que apontam para eles. Nada é apagado: a cópia entra no arquivo antes do `DELETE`, e a transação volta atrás se alguma linha não chegar igual.
+- **Backup antes, VACUUM depois.** `--seco` só imprime as contagens. A poda recusa enquanto a manutenção do dia estiver em curso (PID vivo no `manutencao-<data>.lock`). Não roda sozinha: só o comando a chama.
+- **Restaurar é SQL,** descrito na ajuda do comando (`node scripts/memoria.cjs podar --help`): `ATTACH` do arquivo e `INSERT ... SELECT` da linha.
+
+## 2.38.0 — 2026-12-18
+
+Agente novo para auditar a usabilidade de app (#825).
+
+- **`auditor-de-ui`** (sonnet) lê os prints das telas e o código da interface de um app, Flutter primeiro, e aponta o que deixa o uso desconfortável. Ele nunca conserta. A régua é curta e vem embutida no agente, com cinco categorias: acessibilidade, toque, layout no celular, formulários e retorno, e navegação. Cada regra cita a linha da fonte. Cada achado sai com a tela, o `arquivo:linha` e a severidade, e no fim vem uma nota de 0 a 10 por categoria.
+- **Sem navegador.** Os prints vêm de um teste do Flutter, em 390x844 e com as fontes carregadas. Sem prints, o agente audita só pelo código e devolve a receita do teste.
+- A régua reescreve, com crédito, duas skills MIT: `ui-ux-pro-max` (guanyang/open-agent-hub) e `material-3` (hamen/material-3-skill).
+
+## 2.37.0 — 2026-12-18
+
+Colher uma observação passa a exigir o destino do conserto (#796).
+
+- **`ideias.cjs colher` de observação exige `destino`:** `mecanismo`, `texto`, `memoria`, `avulsa` ou `pendente`. Os três primeiros exigem também `onde`, o arquivo, PR ou memória em que o conserto mora. "Já coberta pelo texto" deixou de ser saída: se o texto já existia quando o erro aconteceu, ele não bastou. A família "fato que o ambiente responde" foi colhida assim e voltou 9 vezes em 8 semanas. Ideia comum não muda, e as observações já colhidas continuam válidas.
+- **`destino: memoria` só aceita a memória do projeto da observação,** lida do caminho em `onde`, ou o seu CLAUDE.md de usuário. Memória de outro projeto só carrega quando você abre aquele projeto.
+- **O `semear` mostra o destino de cada observação.** `[colhida → pendente]` é família aberta.
+- **Proposta de "falta o mecanismo X" no `semear` leva a busca que provou a ausência,** no código e nos documentos do repo.
+
+## 2.36.1 — 2026-12-18
+
+A regra 1 passa a dizer que o formato do CLAUDE.md vence (#793, item 2).
+
+- **Quando o CLAUDE.md do projeto (ou o seu) pede outro formato de resposta, ele vence o das regras 1 e 16.** Isso vale, por exemplo, para "no máximo 10 linhas no celular". O que cede é a forma: numeração, tamanho e o rótulo `Q`. Continua valendo responder todo pedido e subir cada decisão com a opção recomendada.
+- O núcleo injetado não cresceu. A frase foi paga encurtando o próprio texto da regra 1.
+
+## 2.36.0 — 2026-12-18
+
+Uma leitura de arquivo deixa de subir processo do plugin (#811).
+
+- **Cada gate do `PreToolUse` dispara só nas ferramentas que examina.** Antes, os oito gates sem `matcher` subiam um `node` cada em toda chamada, inclusive `Read`, `Grep` e ferramenta de MCP. Agora `Read` não sobe nenhum, e `Bash` sobe 14 em vez de 15. Nenhuma trava afrouxa: cada gate já saía 0 nas ferramentas que ficaram de fora.
+- **Bateria nova com teto de processos por ferramenta** (`hooks/testa-gates-matcher.cjs`). Ela reprova um gate novo sem `matcher` e um `matcher` estreito demais, que deixaria de fora uma ferramenta examinada.
+
+## 2.35.0 — 2026-12-18
+
+A abertura deixa de trazer, fora de repo git, a regra que só vale dentro de um, e o aviso de revisão da skill passa a sair só para quem mantém o plugin (#793).
+
+- **Fora de repo git, a regra 11 vira uma linha.** A linha aponta a elaboração, para quando a tarefa editar um repositório. No destino mod, a elaboração inteira da 11 (cerca de 11 KB) também deixa de entrar. A regra 10 e a linha da #565 nas dependências continuam.
+- **O aviso de 60 dias sem revisão só sai no repositório do plugin**, reconhecido pelo `.claude-plugin/plugin.json` com o nome `rainforest-mind`. Quem só instalou o plugin não tem como revisar a skill, que mora no cache.
+
+## 2.34.1 — 2026-12-18
+
+A trava de `git add -A` passa a ler quatro formas de script de outra linguagem que chamam o git por lista (#801).
+
+- **Programa repetido no argv.** `os.execvp('git', ['git', 'add', '-A'])` era lido como `git git`.
+- **Caminho com espaço.** `subprocess.run(['C:/Program Files/Git/cmd/git.exe', 'add', '-A'])` era lido com o comando partido no espaço.
+- **Comentário entre os itens.** Um `# comentário` (ou `//`) no meio da lista cortava o `add -A`.
+- **Lista de palavras do Ruby.** `exec(*%w[git add -A])` deixava o `]` colado no `-A`.
+- **Comentário com aspas continua passando.** `# don't -A` ou `// don't -A` depois da lista não vira item dela.
+- **Falso positivo aceito.** `%w[git add -A]` citado em string ou comentário, e um literal de prosa que termina em `/git` seguido de `'add', '-A'`, passam a barrar: a trava falha fechada, porque isentar string era contornável por interpolação.
+
+## 2.34.0 — 2026-12-17
+
+No modo automático, o despacho de subagente volta a rodar e a memória do assunto continua chegando a ele (#810).
+
+- **Briefing intocado no modo automático.** O modo recusava o despacho cujo briefing o hook tinha alterado (`auto_mode_unchecked`). Agora, com `permission_mode` igual a `auto`, o `PreToolUse` não mexe no briefing e grava o bloco (glossário, memória e linha de busca) numa fila em `os.tmpdir()`.
+- **Entrega no nascimento do subagente.** O mesmo hook, registrado também no `SubagentStart`, entrega o bloco do despacho por `additionalContext`, casando pelo `prompt_id` e pelo tipo de agente.
+- **Limites.** Entrada que nenhum subagente pegou em 10 minutos é descartada. Dois despachos paralelos do mesmo tipo no mesmo pedido podem receber o bloco um do outro. Fora do modo automático nada muda.
+
+## 2.33.2 — 2026-12-17
+
+O `/semear` deixa de esconder as observações dos plugins que moram dentro do repositório (#797).
+
+- **Sub-projetos entram.** Slug do `projetos.json` com pasta dentro da pasta do projeto entra na lista, marcado com `(sub-projeto: <slug>)`. Pasta com `.git` próprio é outro repositório e fica fora.
+- **Aviso com o registro pronto.** Slug sem `caminho` que tem observação e pasta de mesmo nome no repositório gera um aviso com o comando de registro. No caso da Issue, o `apontamento-horas` tinha 15 observações fora da conta do repositório de plugins que o hospeda.
+- `caminho` que não é texto no `projetos.json` não derruba mais o script.
+
+## 2.33.1 — 2026-12-17
+
+As baterias do CI passam a rodar em quatro grupos equilibrados, e não em três.
+
+- **Pesos remedidos.** Os tempos de `scripts/tempos-baterias.json` eram de outubro e não tinham 59 das 327 baterias. O terceiro grupo levava cerca de 30 minutos, com limite de 35, e já foi cancelado por isso uma vez. Com a média de dois runs verdes de 16/12, a suíte soma 4.632 s: em três grupos seriam cerca de 1.544 s cada, acima dos 1.410 s que a própria bateria do CI admite (10 minutos de folga no limite). Passaram a ser quatro grupos, com cerca de 1.158 s cada. Nada muda para quem usa o plugin.
+
+## 2.33.0 — 2026-12-16
+
+O teto de despachos passa a contar por sessão, e fluxo longo deixa de ser negado pela idade (#812).
+
+- **Conta por sessão dentro do fluxo.** O `gate-teto-despachos` comparava o teto com a soma da vida inteira do fluxo. Um fluxo aberto em outubro teve uma revisão de código negada em 16/12, no 8º despacho de trabalho da sessão. Agora cada sessão começa do zero, e o teto continua segurando o laço dentro dela. A sequência real desse fluxo, com 81 despachos, dava 9 negações na 2.32.0 e dá nenhuma nesta versão.
+- **O que não mudou.** O valor do teto, o `teto-despachos: N` do plano e o +10 do `liberar-teto` seguem iguais, agora por sessão. Contador ilegível continua negando, e payload sem `session_id` compara com o total do fluxo.
+- **Nada a migrar.** O contador antigo, sem sessões, vale como sessão em zero: fluxo que estava travado destrava sozinho. O total do fluxo continua gravado e aparece na mensagem de negação.
+
+## 2.32.0 — 2026-12-15
+
+A forma que os gates aceitam chega antes da primeira recusa.
+
+- **Aviso na abertura e no subagente.** O hook novo `forma-gates.cjs` diz como escrever o commit, o merge e o corpo de PR que os gates aceitam. Em 30 dias, quatro formas somaram 527 recusas, e a sessão só aprendia a certa depois de errar: o `gh pr merge` era recusado em 46,5% das tentativas antes de a sessão ver a forma e em 7,1% depois; o assunto acima de 72 colunas, em 8,7% e 3,2%. O subagente recebe só a forma do commit. Nenhum gate mudou de comportamento.
+- **`node scripts/medir-recusas.cjs`.** Conta essas recusas nos transcritos, com `--dias`, `--raiz` e `--json`, para comparar antes e depois desta versão.
+
+## 2.31.0 — 2026-12-14
+
+O teto de despachos deixa de contar o respondedor da vigia do WhatsApp (#805).
+
+- **Respondedor fora da conta.** O `gate-teto-despachos` contava todo despacho do fluxo ativo, inclusive o `whatsapp-respondedor` que a vigia `--auto` dispara a cada rajada do contato. Numa sessão aberta no worktree de um fluxo longo, o teto acabava negando o respondedor, e a mensagem ficava sem resposta até um `liberar-teto` à mão. Agora os dois nomes exatos, `whatsapp-respondedor` e `whatsapp:whatsapp-respondedor`, saem antes de qualquer leitura de fluxo, teto ou contador: não contam, não são negados e passam mesmo com o contador ilegível. Nome parecido (`outro:whatsapp-respondedor`, `whatsapp-respondedor-x`) continua contando. A lista é fixa no código, sem chave nem variável de escape.
+
+## 2.30.0 — 2026-12-11
+
+A máscara de heredoc inverteu o padrão: o corpo é dado só quando vai para um destino conhecido (#737, #789, #790).
+
+- **Três classes de destino.** `inerte`: `git commit -F`, `gh --body-file`, `cat`/`tee` para arquivo e leitores, quando o resto do comando é todo de comandos conhecidos. O corpo é dado em todos os gates. `naoshell`: `python -`, `node -` e o arquivo executado só por interpretador não-shell. O corpo também é dado, e o staging lê dele só os trechos `git`. `analisado`: qualquer outro destino e toda dúvida (`${` multilinha, crase, `<(`, aspa solta, heredoc sem fechamento, grupo multilinha com pipe). Antes, o corpo era dado e só virava código quando a lib reconhecia um jeito de executar o arquivo, lista que não fechava. Das 51 formas da #737, o staging passa a barrar 47; antes barrava 10. As quatro restantes estão na #801. Os corpos que são dado são decididos uma vez por comando, por ponto fixo, dentro de um orçamento de até 16 heredocs e 400.000 em heredocs² × bytes. Fora dele todo corpo é analisado.
+- **Teto de corpo analisado.** Acima de 32 KB ou 1.000 linhas de corpo lido como código, ou de 16 heredocs num só comando (contando os que estão dentro de `${...}` e `$(...)`), os sete gates que leem heredoc barram antes de analisar, com a mensagem que manda gravar o script com a ferramenta Write e rodá-lo noutro comando. Sem teto, cada gate tinha um custo próprio que crescia mais que linear com o corpo, e um gate que morria por memória (exit 134) deixava o comando passar. No corpus de 9.335 comandos reais, o maior corpo analisado tem 29,8 KB e o comando com mais heredocs tem 8: o teto não barra nenhum. Até o teto, a bateria `testa-heredoc-custo.cjs` prova exit 0 ou 2 e no máximo 5 s por gate; o pior medido foi 3,5 s.
+- **`${G}` na posição do `gh`.** O `gate-subagente-sem-gh` partia o segmento nas chaves, e `${G} issue close 7` passava, no topo e num script gravado por heredoc e executado. Agora barra como `$G` sempre barrou. A variável colada ao `gh` (`${x}gh`, `${x}$'g'h`, `${x:-g}h`, `env ${x}gh`) também barra, e um script gravado por heredoc e executado nunca fica mais fraco que na versão anterior.
+- **`gh` repetido em cwds distintos.** O `gate-publicacao-destino` conferia cada `gh` de mesmo texto contra todos os cwds possíveis de todas as repetições: 700 linhas levavam 7 s. Agora confere uma vez por texto e conjunto de cwds.
+- **Staging com segunda passada.** O `gate-staging-total` lê o comando de novo com o corpo analisado só pelos trechos `git`. Ela pega o `git add -A` escondido em `awk -f`, `sed -f`, `lua` e `php`.
+- **Mapa de cwd sobre o texto mascarado.** O `gate-fechar-issue`, o `gate-subagente-sem-gh` e o `gate-worktree` montam o mapa de cwd com os corpos que são dado mascarados, como o `gate-publicacao-destino` já fazia (#789). Um `# don't` no corpo deixava o `gh issue comment` de um script em outra pasta passar no `gate-subagente-sem-gh`.
+- **O `.` só é `source` em posição de comando (#790).** O `ls .` e o `find .` não fazem mais do corpo um script. No staging, a prosa `(x). A tabela` e o `.` sozinho não barram, e eram 79 dos 104 bloqueios novos medidos no corpus. A guarda é local ao parêntese: o `)` que fecha `$(` (`$(true). t.sh`) segue em posição de comando, e prosa com aspa ou crase dentro do próprio parêntese segue barrando. A palavra `case` em prosa não desliga o pulo; o `case ... in` do shell, sim. Na medição final, 72 comandos passam a barrar no staging e 45 deixam de barrar (0,83% e saldo de 0,31% de 8.625). O delimitador sem aspas e sem expansão segue as classes do citado.
+
+## 2.29.0 — 2026-12-11
+
+A barra do mod mostra o endereço da sessão para mensagens.
+
+- **`Sessão <nome> [ref]` ao lado de pronto/trabalhando.** É o endereço que outra sessão usa no `SendMessage`, como o `ListAgents` o escreve. O mod chama o próprio `ListAgents` (`$.tool.call`) e lê a primeira linha, porque o ref não está em disco e a API de mod não expõe nem o nome. Relê a cada minuto, o que acompanha o renome automático pelo assunto.
+- O endereço nunca é cortado, porque pela metade ele não serve. Sem espaço para ele inteiro, a figura sai e as menores entram.
+
+## 2.28.0 — 2026-12-10
+
+Trava nova: a portaria recusa os agentes do fluxo rainforest em repositório do trilho protheus (#795).
+
+- **Repositório Protheus não recebe `planejador`, `executor`, `revisor` nem `tester` do rainforest.** Com `docs/plans/*.gates.json` na raiz e sem `docs/rainforest/estado/`, o despacho sai com exit 2. A mensagem aponta o equivalente do plugin protheus: `/protheus:plan`, `/protheus:implement`, `protheus-reviewer`/`protheus-spec-reviewer` e `/protheus:test-web` ou `/protheus:qa`. É o mesmo critério com que o `estado.cjs iniciar` já recusava abrir fluxo ali. A recusa vale com o trilho protheus aberto para a branch, que foi o que deixou passar o despacho de 07/12. Na semana de 01 a 08/12, o `tester` avulso num repositório Protheus custou 300M (#794).
+- `documentador`, `depurador`, `arqueologo`, `resolvedor-de-build`, `auditor-de-seguranca` e os agentes nativos continuam liberados.
+- Repositório que também usa o fluxo do rainforest (script ou doc fora do AdvPL/TLPP): crie `docs/rainforest/estado/`. Ele passa a ser misto, e a recusa sai, junto com a do `iniciar`.
+
+## 2.27.2 — 2026-12-07
+
+Conserto de segurança no gate de publicação: um heredoc antes do `gh` fazia o gate ler o repositório errado (#780).
+
+- **Heredoc lido como dado.** O mapa de cwd por segmento lia o corpo do heredoc como shell. Com um parêntese no corpo (quase todo heredoc de Python), o `gh` seguinte saía incerto, e o gate barrava publicação em repo privado como "visibilidade desconhecida", sem consultar o `gh` (#780). Com uma aspa solta num comentário (`# don't`), o `gh` ia para a pasta errada, e um termo da lista privada passava para repo público com exit 0. O mapa passa a usar o texto com os corpos mascarados, a mesma máscara dos outros gates, com o texto cru como reserva. Corpo que vai para shell (`. /dev/stdin <<`, `source`, `cat > t.sh` + `. t.sh`, `bash <<`) continua lido como código.
+- **A mensagem diz o que o gate concluiu.** O bloqueio ganhou o bloco "Como o gate concluiu", com uma linha por destino: a pasta ou o `owner/repo`, a conclusão e o motivo (pasta incerta, sem remoto do GitHub, resposta do `gh repo view`, exit do `gh`, rede desligada). Vale para o `gh` e para o commit de arquivo versionado.
+- O `.` como argumento no mesmo comando de um heredoc com parêntese no corpo barra também em repo privado (falso positivo aceito: separar o comando resolve).
+- Os outros três consumidores do mapa que leem o texto cru (`gate-fechar-issue`, `gate-subagente-sem-gh`, `gate-worktree`) ficaram medidos na #789.
+
+## 2.27.1 — 2026-12-07
+
+Conserto: a lente ICM parou de acusar caminho certo como quebrado em repo de vários plugins.
+
+- **Raiz do plugin.** A lente passa a resolver o caminho citado também a partir da pasta mais próxima com `.claude-plugin/`, além da raiz do repo e da pasta do arquivo. Num repo de vários plugins medido em 2026-12-07, um `hooks/<trava>.cjs` citado numa skill saía `quebrado` e é relativo ao plugin: a medida caiu de 3 para 2 quebrados, e os dois restantes são ambíguos de verdade. Bateria `testa-lente-icm` com o caso 18, que exige o marcador: sem `.claude-plugin/`, o mesmo caminho continua `quebrado`.
+
+## 2.27.0 — 2026-12-06
+
+Conserto e melhoria: a lente ICM passa a medir o próprio repo, e o `setup` e o `modo-dev` ficam menores de ler.
+
+- **Caminho corrigido.** O despacho do `modo-dev` citava `references/regra-10-runtime.md`, que não existe ali; agora cita `skills/rainforest-mind/references/regra-10-runtime.md`, no texto que foi para `skills/modo-dev/references/despacho.md`. O caminho foi achado pela lente ICM no próprio repo.
+- **Bateria `testa-lente-no-repo`.** `scripts/testa-lente-no-repo.sh` roda a lente no repo e reprova caminho quebrado em `SKILL.md` ou qualquer achado no `AGENTS.md` da raiz. São 8 casos: 4 com a lente rodando no repo e em fixtures, e 4 com saída fixa para os ramos do veredito (`10 quebrados`, sem linha `caminhos:`, exit da lente e `AGENTS.md` fora da raiz). A mutação no ponteiro do `modo-dev` deixa a bateria vermelha.
+- **`setup` e `modo-dev` com `references/`.** O `setup` foi de 16.026 para 10.653 bytes, com `references/entrevista.md` e `references/manutencao.md`. O `modo-dev` foi de 15.962 para 8.714 bytes, com `references/despacho.md`. O texto movido é cópia, sem reescrita.
+- **`AGENTS.md` de ponteiros na raiz.** Mapa de onde mora cada regra, estágio, estado e script, para o agente sem o plugin (Codex, contribuidor), sem regra copiada. Medido com 3 perguntas de "onde mora X", contando as chamadas de ferramenta até a resposta com o caminho do arquivo (a unidade do briefing do teste): antes, 4, 4 e 4; depois, 2, 2 e 2, com o caminho lido no próprio `AGENTS.md`. Abrindo o alvo para conferir a linha, o depois vai a 4, 4 e 3. A primeira versão do mapa deu 6, 3 e 5, e ganhou a regra 11 e a âncora `#VOCAB` do livro.
+
+## 2.26.0 — 2026-12-06
+
+Novo: a `/semear` ganha a lente ICM.
+
+- **Lente ICM.** `scripts/lente-icm.cjs` mede os caminhos citados nos arquivos que orientam o agente e o tamanho de cada um contra as faixas do ICM (Interpretable Context Methodology). A `/semear` propõe a partir dessa medição, sem aplicar nada.
+- **Evidência por medição.** Proposta da `/semear` agora pode citar uma medição colada (comando e saída), além de observação ou relatório.
+
+## 2.25.0 — 2026-12-06
+
+Mudança: o livro de repos saiu do repositório e foi para a raiz de dados.
+
+- **Livro fora do git.** `livro-de-repos.jsonl` fica na raiz de dados. O `scripts/livro.cjs` registra, lista, busca e importa a tabela markdown; o repo guarda só o método.
+- **Relatórios de repo na raiz de dados.** Ficam em `<raiz>/relatorios-repos/`, e o backup leva o livro junto com eles.
+
+## 2.24.0 — 2026-12-04
+
+Melhoria: a memória do assunto acerta mais no subagente e no pedido.
+
+- **Consulta do subagente sem o texto fixo do briefing.** Números puros, hashes, tokens de 1 caractere e as palavras de instrução (`rode`, `cole`, `severidade`…) saem da consulta. Antes, esse texto ocupava a consulta e puxava memória de processo no lugar da do assunto.
+- **Até 2 memórias por canal, não 3.** Pedido e subagente servem no máximo 2 memórias do assunto. A terceira acertava 4% das vezes no pedido e nenhuma no subagente.
+- **Linha de busca ativa no subagente.** Com o banco presente, todo briefing que não é cego ganha `Memória de outro assunto: node "<plugin>/scripts/memoria.cjs" buscar --texto "<termos>"`, mesmo sem memória a injetar, para o subagente buscar sozinho. Antes, só 2 de 130 subagentes buscavam.
+- Com o banco ausente, o subagente ainda recebe a linha de busca, mas não o bloco de memória.
+
+A abertura não mudou.
+
+## 2.23.2 — 2026-12-04
+
+Conserto: a régua D7 compara o canal do assunto com a abertura na mesma janela, e perdas saem da régua.
+
+- **Régua D7 por comparação.** O canal do assunto (`pedido` e `subagente`) fica se a fração de sessões com memória útil dele for maior ou igual à da abertura, na mesma janela. Antes, a régua exigia 40% de útil em qualquer canal e perdas de até 1/3, números que a abertura dominava. Com menos de 30 sessões de um dos lados, diz `sem dado`.
+- **Perdas fora da régua D7.** A linha de perdas segue no relatório e decide só a régua D9. O relatório ganha a linha `régua D7 na janela` antes do veredito. (#762)
+
+## 2.23.1 — 2026-12-04
+
+Conserto: `marcar plano ok` passa a recusar o caminho declarado que não existe, como o `design` já fazia.
+
+- **`plano ok` com `doc` ausente é recusado.** O `marcar --estagio plano --status ok --json '{"doc": "<caminho>"}'` lia só o campo `arquivo` no plano. Um `doc` com caminho errado gravava `ok` e as checagens do plano (prova, busca, cobertura, portões) eram puladas em silêncio. Agora sai com exit 2 e cita `declarado em 'doc'`. Sem caminho declarado, nada muda: `plano ok` sem `--json` segue gravando.
+
+## 2.23.0 — 2026-12-04
+
+Dois gates sobre o comportamento do modelo: Issue de defeito que cabe no PR é barrada, e termo que o Luís recusou, quando reaparece no texto, vira aviso.
+
+- **`gh issue create` que cita código já mudado na branch é barrado.** Se o corpo cita um arquivo de código (`.cjs`, `.js`, `.ts`, `.sh`, `.py`, `.ps1`, `.prw`, `.tlpp`, fora de `docs/` e de bateria) que o PR em curso já muda, a criação sai com exit 2 e nomeia o arquivo. O defeito se corrige na branch. Se a Issue é de outro assunto, uma linha `Fora deste PR: <motivo>` no corpo libera. Fora da branch de trabalho (branch padrão, `--repo` de outro repositório, corpo ilegível) o gate não age. Desligável pela chave `gate-issue-no-pr`.
+- **Termo recusado que reaparece no texto vira aviso.** Um Stop lê o texto do turno e, quando uma frase usa o termo de um jeito que a recusa cobre, devolve o motivo ao modelo, uma vez por turno. A lista inicial tem só SmartClient ("o Protheus é só web"). O aviso não trava: o turno seguinte segue. Desligável pela chave `aviso-termo-recusado`; a lista mora em `hooks/termos-recusados.json`.
+- **Medido e descartado.** Dois candidatos não entraram. Cobrar `Q<n>` sem `Já conferi:` (S1) dispararia em 4.535 turnos, e 11 de 15 amostras eram decisões legítimas. Barrar briefing com destino de `>` iniciado por `$` (S4) teria 38% de falso positivo. A medição está em `docs/rainforest/pesquisas/2026-12-04-gates-comportamento-medicao.md`.
+
+## 2.22.1 — 2026-12-04
+
+O `verificar` recusa quando uma checagem barata do CI falha, antes de o PR subir (`verificar-baratas`).
+
+- **`marcar verificar ok` roda as três checagens que o CI roda antes das baterias.** No repositório que tem `.github/workflows/baterias.yml`, rodam `conferir-versao`, `conferir-glossario --exigir --caminhos` e `conferir-caixas --base <merge-base com origin/main>`. A primeira que falha recusa com exit 2 e mostra o comando e as últimas 20 linhas da saída. Repositório de cliente e caixa de bateria seguem como antes, e com `--raiz` nada roda.
+- **`leve` não cai quando `docs/plans` é arquivo.** Antes, o caminho leve saía com `ENOTDIR`. Agora recusa dizendo que falta `docs/rainforest/estado/`.
+- **Convite e filiação a org não passam com contrabarra no nome.** `gh api` com `..\x` no login ou na org deixa de ser liberado pela isenção de membro, e a publicação com termo privado no corpo volta a ser barrada.
+
+## 2.22.0 — 2026-12-04
+
+A memória da abertura serve só o projeto atual e passa a ranquear pela utilidade (#762).
+
+- **Só o projeto atual.** A abertura não completa mais as vagas com observações de outros projetos: a vaga que sobra fica vazia. O canal do pedido continua buscando em todos os projetos quando o assunto pede.
+- **O foco desligado não pesa.** O `FOCO.md` só é lido, e a busca pelos termos dele só roda, com a chave `foco` ligada. Antes, um `FOCO.md` antigo trazia as mesmas cinco observações de outros projetos para toda abertura.
+- **Ranking pela utilidade, com o foco desligado.** Entre as 20 observações mais recentes do projeto, até 20 que já foram úteis e os resumos recentes, entram as 14 de maior pontuação: a recência (de 1 a 0) somada à nota média de utilidade que a observação teve nas sessões em que apareceu. Uma observação antiga que costuma ser útil volta para a abertura, e a nova continua entrando pela recência. Com o foco ligado, a seleção continua a de antes (9 recentes e até 5 casadas com o foco), agora só do projeto atual. A legenda que aparece na abertura continua mostrando as duas mais recentes.
+
+## 2.21.1 — 2026-12-03
+
+A vigia de WhatsApp repassa a escolha do rodapé da resposta automática.
+
+- **`/vigiar <contato> --auto --com-aviso` ou `--sem-aviso`.** A skill `vigiar` repassa a flag ao `vigiar.md` do whatsapp-mcp (luisfmontes/whatsapp-mcp#61). Sem flag, o rodapé segue a conta: a `pessoal` sai sem "sem revisão dele", e as outras saem com o aviso. A flag vence a conta.
+
+## 2.21.0 — 2026-12-03
+
+Revisão bimestral das regras. As 138 observações abertas desde 2026-10-05 foram lidas uma a uma: 28 já estavam cobertas pelo texto, 38 viraram lição nova nas regras e nas skills do fluxo, 3 eram defeito de script e foram consertadas aqui mesmo, e 56 eram de outro projeto.
+
+- **Idioma na compactação tem padrão.** A chave `idioma` passa a valer `português do Brasil` quando não está no config, e o aviso depois da compactação dispara sem configurar nada. Antes o hook existia, mas sem a chave gravada saía mudo. `"idioma": null` no config desliga.
+- **`estado.cjs iniciar` recusa repositório do trilho protheus** (`docs/plans/*.gates.json` sem `docs/rainforest/estado/`), com exit 2, e aponta o plugin protheus. Repositório sem nenhum dos dois inicia como antes.
+- **Commit só do estado do fluxo não invalida a revisão.** O `marcar --estagio revisar` aceita HEAD novo quando o diff toca apenas `docs/rainforest/estado/<slug>.json` do próprio fluxo. Qualquer outro caminho continua recusando.
+- **`gate-publicacao-destino`: convite e filiação a organização deixam de ser publicação** (#761). `gh api` em `orgs/<org>/invitations`, `orgs/<org>/memberships/<login>` e `orgs/<org>/teams/<time>/memberships/<login>` passa. O campo de time da org com termo privado continua barrando.
+- **`gate-pergunta-memoria`** deixa de mandar perguntar a todas as sessões vivas: pergunte só à que cuida do assunto, ou ao usuário.
+- **Regras e skills (texto).** Decisão que ele deu não se reabre, e `Q` reescrita conserva ordem e letras (1, 5, brainstorm). Ordem explícita já é decisão, "não existe" exige varredura, fato antigo tem data, e decisão pessoal pergunta a opinião antes da recomendada (16, no arquivo irmão `regra-16-decisao.md`). Controle positivo em relatório alheio (12), ligar serviço parado é fato (15), uma mensagem para a sessão certa (17), entregável ignorado pelo git some com o worktree (11). Nas skills: caminho literal em redirecionamento do briefing, trazer a `main` antes da última revisão, achado da mesma classe pede caso pela classe, PR só de doc também sobe versão, item não executado é critério não cumprido, e sondar o endereço que o código consome.
+
+## 2.20.0 — 2026-12-02
+
+Lição só entra com evidência, "manter como está" passa a ser resposta da régua, e o que é cortado do texto mostrado ao modelo diz quanto saiu.
+
+- **`ideias.cjs colher` de observação exige `cue`, `evidencia` e `confianca`.** Ideia com `"tipo": "observacao"` só é colhida com os três campos: o formato da situação em que a lição dispara, as ocorrências datadas em que ela se apoia, e `alta`, `media` ou `baixa`. Faltando algum, sai com exit 1 e diz qual. Ideia comum não muda, e observação já colhida não é cobrada.
+- **Regra 13 diz como julgar a própria colheita.** Colher não prova que a regra ajudou: uma ocorrência só, ou várias mudanças de regra juntas, é `confianca: baixa`, e observação sem lição transferível se descarta com `ideias.cjs descartar` e `motivo`.
+- **Régua: num refazer, a versão atual entra na rodada 1.** O crítico interno compara a nova com a atual, sem saber qual é qual. Se escolher a atual, a rodada fecha `manter`, o artefato não muda e a régua para. Artefato novo segue com a rodada 1 em `keep`.
+- **Revisar: cada revisor declarado tem área.** No `modo: soma`, o briefing nomeia procedimento para o `rainforest-mind:revisor` e domínio para o revisor do território. Achado fora da própria área sai como `para a outra frente: <achado>`, sem veredito.
+- **`orcamento.cjs` mostra o núcleo por regra.** Além do total, lista `Núcleo por regra:` com os bytes de cada regra injetada, do maior para o menor. O cabeçalho do modo `--agregado` passa a contar os oito comandos do `hooks.json`, e não cinco.
+- **`integrar-tarefa.cjs` recusa tarefa integrada duas vezes.** Com mais de um commit com o trailer `Rainforest-Tarefa: <slug>#<N>` depois da base, sai com exit 2 e `duplicada`, citando os hashes, em vez de tratar como retomada.
+- **Corte diz quanto saiu.** O bloco truncado da abertura diz `ficaram de fora N de M` e que o arquivo em disco está inteiro. A memória do assunto ganha a linha `(+N memória(s) do assunto fora do teto — ...)` com o comando de busca, e a falha N3 do `conferir-entrega` diz `e mais N` quando há mais de cinco apagados.
+- **Navegador: o alvo antes da árvore.** `executor` e `tester` conferem o alvo com `grep` no `.yml` gravado ou com `browser_evaluate` antes de ler a árvore inteira, e usam print só como evidência do passo.
+
+## 2.19.1 — 2026-12-02
+
+Os gates de `gh` param de tomar a palavra depois de `>|` por comando (#752).
+
+- **`>|` é redirecionamento também nos gates de `gh`.** Em `echo a >| cd X; gh pr create --body-file corpo.txt`, o `cd` é o nome do arquivo e o shell não sai da pasta. O gate de fechamento de Issue passa a ler o corpo ali, o de subagente procura ali o script que o comando roda, e o de publicação julga ali o repositório de destino. Antes, os três seguiam o `cd` como se ele mudasse de pasta. `cd X >| /dev/null` continua mudando de pasta, e `\>|` continua sendo pipeline.
+
+## 2.19.0 — 2026-12-02
+
+A vigia de WhatsApp aceita o chamado em que as respostas automáticas contam hora.
+
+- **`/vigiar <contato> --auto --chamado <chave>`.** A skill `vigiar` repassa o `--chamado` ao `vigiar.md` do whatsapp-mcp, que guarda a chave na descrição do Monitor e, depois de cada resposta enviada, registra a hora nesse chamado com o comando que o plugin de apontamento de horas ensina no início da sessão. Sem `--chamado`, nada muda.
+
+## 2.18.2 — 2026-12-01
+
+Os gates param de ler um `cd` que o shell não aplica como se ele mudasse de pasta (#746).
+
+- **`cd` em pipeline ou em segundo plano não move o shell.** Em `cd X | cat`, `cd X &` e `cd X && true &`, o bash roda o `cd` num subshell, e o comando seguinte continua na pasta de antes. Os gates passam a julgá-lo ali. Do checkout principal, `cd <worktree> & git add -A` agora é barrado pelo gate de staging, e `cd <worktree> & git commit` de um subagente, pelo gate de worktree. No PowerShell, o pipeline continua movendo, como o shell faz.
+- **Destino com barra no fim fica incerto.** No bash, `cd X\ ` vai para `X ` (com espaço), e o gate não trata mais isso como `X`.
+- **Branco estranho dentro de comentário não atrapalha.** Um NBSP depois de `#` em `cd -P X # nota` não impede mais o gate de seguir o `cd`.
+- **`>|` é redirecionamento.** Em `echo a >| cd X; git add -A`, o `cd` é o nome do arquivo, e o gate de staging julga o `git add -A` na pasta de antes. `\>|` continua sendo pipeline.
+- **No PowerShell, `} & x` é o call operator.** Em `if ($true) { 1 } & $g add -A`, o gate de staging vê o `git` dinâmico e barra. No bash, `{ true; } & git add -A` continua sendo segundo plano.
+- **O gate de fechamento de Issue sabe de qual ferramenta veio o comando.** `Set-Location X | Out-Null` antes de `--body-file` relativo passa a ler o corpo em `X`, em vez de barrar por pasta incerta.
+- **Revisor e tester não abrem janela de terminal.** Quando rodam um harness próprio, os dois passam `windowsHide: true` a todo processo que disparam e rodam uma bateria por vez. Antes, um revisor chegou a abrir dezenas de janelas do Windows Terminal ao mesmo tempo.
+
+## 2.18.1 — 2026-12-01
+
+A barra do mod só diz "pronto" quando nada mais está rodando.
+
+- **"● trabalhando" com subagente ou tarefa em segundo plano.** Antes, a barra seguia só o turno do modelo: com um subagente em andamento, um Bash em segundo plano, um Monitor ou a espera do CI, ela mostrava "○ pronto" enquanto o Claude ainda esperava o trabalho voltar. Agora a contagem vem do `background_tasks` do Stop e do SubagentStop, somada aos subagentes em andamento.
+- **Contrato de tipos do mod completo.** O `nodeFalhouEm` faltava no `types/index.d.ts`, e o `claude plugin validate` reprovava o plugin.
+
+## 2.18.0 — 2026-11-28
+
+A recência de um `.gates.json` passa a vir do git, e o repositório misto (trilho rainforest na raiz, cliente protheus numa pasta) abre o fluxo protheus da branch.
+
+- **A recência de um `.gates.json` sem `branch` vem do git (#732).** Antes, o arquivo valia por 24 h a partir do mtime. Um `git worktree add` regrava todo arquivo, e um worktree novo abria o trilho protheus com um plano velho. Agora, com o arquivo limpo, vale a data do último commit que o tocou. Modificado, não rastreado ou ignorado, o arquivo vale pelo mtime, porque esse é o trabalho em curso que o checkout não grava.
+- **O repositório misto abre o trilho protheus da branch (#732).** Com o trilho rainforest na raiz, a portaria exigia `branch` no `.gates.json` ou o diff da branch, e um `.gates.json` de cliente commitado há pouco na `main` não liberava o executor numa branch `fix/` sem fluxo rainforest. Com a recência vindo do git, a mesma regra vale sob os dois trilhos.
+- **O aviso de fluxo segue a portaria no repositório misto.** A sessão principal editando código numa branch de repositório misto, com o trilho protheus aberto, não é mais avisada de que está fora de fluxo.
+- **Teste da jornada sem relógio.** O caso `parada ... junto da jornada` de `hooks/testa-mod-relogio.cjs` falhava quando a bateria rodava nos 5 minutos depois da meia-noite.
+
+## 2.17.6 — 2026-11-28
+
+Os gates seguem o `cd` e o `pushd` que levam opção antes do destino.
+
+- **`cd -P`, `cd -L`, `cd -e` e `pushd --` movem o diretório nos gates (#743).** Com uma opção antes do destino, o gate não reconhecia o `cd` e julgava o comando de baixo no diretório de antes. Um subagente com `cd -P <checkout principal> && touch f` escrevia no principal, e o gate de worktree deixava passar. Agora o gate segue essas formas como o bash segue. No PowerShell, segue as formas que o PowerShell aceita: `-L`, `-Li` e demais abreviações de `-LiteralPath`, `-Pat` e demais abreviações de `-Path`, a forma `-L:<destino>`, `--` e o travessão no lugar do hífen (`cd –L <destino>`). Comentário depois da opção (`cd -P # nota`) e NBSP ou FF depois dela no bash não viram destino: o bash vai para o home ou falha, e o gate segue como antes.
+- **Mão dupla.** Partindo do principal, `cd -P <worktree> && git add -A` deixa de barrar no gate de staging em massa, porque o shell está no worktree.
+- **Opção que o shell não segue igual deixa o diretório incerto.** Entram aqui `cd -@` e `cd -x` (o bash do Windows recusa), `pushd -n` (empilha sem mover) e, no PowerShell, `-P`, `-Pa` e `-e` (parâmetro ambíguo). Com uma dessas, o gate não conclui o diretório. O gate de worktree barra `git` e CLI que escreve; escrita comum e o gate de staging seguem a regra que já valia para `cd $VAR`.
+- **Limite conhecido.** Os gates de fechar Issue e de `gh` em subagente não recebem o dialeto. Pela ferramenta PowerShell, eles leem `cd -P B` como bash e seguem até B, mas o PowerShell recusa o parâmetro e fica no diretório de antes.
+
+## 2.17.5 — 2026-11-26
+
+O resto da #736: um comentário no fim do `cd` e o gate de bateria sem timeout.
+
+- **`cd X #comentário` move o diretório (#736).** Os gates seguiam o `cd`, `pushd`, `popd`, `Set-Location`, `Push-Location` e `Pop-Location` só quando o comando terminava no destino. Com um comentário depois, o `cd` não contava e o comando de baixo era julgado no diretório de antes. A partir de um worktree, `cd <checkout principal> #c` seguido de `git add -A` passava no gate de staging em massa, e o `git add -A` rodava no principal. O de fechar Issue lia o `--body-file` no diretório errado. Agora o comentário faz parte do `cd` quando o `#` vem depois de espaço ou tab sem escape, como o bash o lê (no bash, `cd X\ #c` e `cd X<NBSP>#c` não abrem comentário, o `cd` falha no shell e seguem sem mover; no PowerShell a contrabarra é literal, e `Set-Location C:\p\ #c` move), e o `cd` para o principal com comentário barra como o sem comentário, também com parêntese no comentário. Do principal, `cd <worktree> #c` segue barrando, como antes: a leitura antiga dos gates, que não sabe de comentário, fica incerta e vale a mais estrita. Os gates de fechar Issue, de `gh` em subagente e de destino de publicação passam a barrar o `--body-file` relativo depois de um `cd` com comentário, em vez de lê-lo no diretório errado.
+- **O gate de bateria sem timeout não perde a linha de baixo (#736).** Em subagente, `echo hi # don't`, `echo $'\' <<'A''` ou um comentário terminado em contrabarra, seguidos de uma bateria na linha de baixo, deixavam a bateria rodar sem `timeout`. O gate passa a ler o comando duas vezes, do jeito de antes e do jeito dos outros gates, e barra se qualquer uma achar bateria.
+- **O preço:** `cat <<EOF` com o delimitador sem aspas e uma bateria no corpo passa a barrar no gate de bateria, porque esse corpo expande `$(...)` e conta como comando. Com aspas (`cat <<'EOF'`) segue passando.
+- **Limites conhecidos.** O gate de bateria continua só para a ferramenta Bash. `cd X <# c #>` no PowerShell (comentário de bloco depois do destino) segue sem mover.
+
+## 2.17.4 — 2026-11-25
+
+Os gates passam a separar os comandos de uma linha como o shell separa.
+
+- **Escape, `$'...'` e comentário não escondem mais a linha de baixo (#736).** O separador de comandos dos gates de staging em massa, mensagem de commit e worktree lia uma aspa aberta onde o shell não abre e deixava fora da análise tudo o que vinha depois. Os casos medidos executam a linha escondida: `echo $'\' <<'A''` seguido de `git add -A` na linha de baixo, `echo \' ; git add -A`, `echo hi # don't` com o comando na linha de baixo, e comentário terminado em contrabarra. No PowerShell, a crase escapando a aspa e o comentário com aspa davam no mesmo.
+- **Duas leituras, uma decisão.** Esses três gates leem cada comando duas vezes, do jeito novo e do jeito antigo, e barram se qualquer uma das leituras barrar. O que barrava antes continua barrando: a leitura nova sozinha deixava passar formas que a antiga pegava, como escape no alvo de um redirecionamento posto antes do comando (`>o\( git add -A`) e `\|&`. A segunda leitura roda em todo comando liberado, cerca de 30 ms a mais por gate, e chama o segmentador como antes também no PowerShell, onde `git commit -m {1,2} -a` escapava das duas leituras.
+- **O preço: bloqueios indevidos antigos continuam.** `echo $'a\'; git add -A'` e `echo "a\"; git add -A ; echo b"` seguem barrando, embora o `git` esteja dentro da string e o bash não o execute. Num subagente em worktree, uma atribuição com crase em várias linhas seguida de commit também barra.
+- **O gate de bateria sem timeout não mudou.** Ele tem separador próprio, com o mesmo defeito; o caso está registrado na #736.
+- **Os gates que só pegam o diretório da lib ficam na leitura antiga.** O de fechar Issue, o de `gh` em subagente e o de destino de publicação procuram o diretório de cada comando num mapa da lib, e o mapa tem de ler a linha do mesmo jeito que eles. Com a leitura nova, `<# x #>; cd B` seguido de `gh pr create --body-file corpo.txt` no PowerShell perdia o `cd` e lia o corpo no diretório errado.
+- **Limite conhecido.** O texto de `bash -c '...'` chamado pela ferramenta PowerShell continua lido do jeito antigo. Quem tira as aspas dele segue as regras do bash, não as do PowerShell (`''` dentro de aspas simples), e a leitura nova sobre esse texto esconderia comandos que a antiga via.
+
+## 2.17.3 — 2026-11-24
+
+Gates que deixavam passar staging em massa escondido em arquivo gravado por heredoc.
+
+- **A continuação de linha na abertura do heredoc não esconde mais comando (#724).** Em `cat <<'A' \` seguido, na linha de baixo, de `> /dev/null; git add -A`, a segunda linha é comando para o bash, mas os gates a liam como corpo do heredoc e a apagavam da análise. Vale para os quatro gates que leem heredoc: staging em massa, mensagem de commit, worktree e publicação.
+- **Arquivo gravado por heredoc e executado por outro caminho passa a ser analisado (#722).** O corpo era tratado como dado quando o arquivo chegava ao interpretador por stdin (`sh < t.cjs`, `< t.cjs sh`, `cat t.cjs | sh`), por cópia ou renomeação (`cp t.cjs x.sh && bash x.sh`, `cat t.cjs > x.sh`), com redirecionamento antes do nome (`bash 2>/dev/null t.sh`), na própria linha do heredoc (`cat > t.cjs <<'EOF' && node t.cjs`), por pipe passando por outros comandos (`head -n 5 t.sh | bash`), por caminho (`../t.sh`, `$PWD/t.sh`), dentro de `bash -c` e `eval`, ou gravado por `tee`. E `node - <<'EOF'` com `git add -A` no código também barra. `python script.py < dados.txt` continua dado: o stdin ali é entrada do script.
+- **`git` chamado em lista de strings é visto no script JavaScript ou Python (#722).** `spawnSync('git', ['add', '-A'])`, `subprocess.run(["git", "add", "-A"])`, `'git.exe'` e `new Deno.Command('git', {args: [...]})` passam a barrar como o texto `git add -A`, também quando a lista quebra linha.
+- **A linha que abre o heredoc é lida mais perto de como o bash lê.** Contrabarra escapada (`\\`), contrabarra dentro de comentário e aspa que atravessa a quebra mudavam onde o corpo começa; e `<<` dentro de `${...}` ou depois de `)#` era lido como heredoc. Nos dois casos, um comando real podia ser apagado da análise.
+- **Operador colado ao nome do arquivo não esconde o executor.** `bash t.sh; true` e `bash t.sh;true` saíam como se `t.sh` não fosse executado, porque o `;` colado fazia parte do nome.
+- **Limite conhecido.** A máscara ainda presume que o corpo é dado e reconhece os jeitos de executar o arquivo um a um. A revisão de segurança achou formas que continuam passando, como `{ sh; } < t.sh`, `awk -f t.awk` e uma aspa solta num comentário entre o heredoc e o executor, além de comando rodado pela configuração do git (alias com `!`). A lista completa e a proposta de inverter o padrão estão na Issue #737.
+
+## 2.17.2 — 2026-11-24
+
+Três erros que apareciam no uso.
+
+- **A integração de tarefa aceita entrega com arquivo grande (#731).** Uma entrega com arquivo de 1 MB ou mais (um modelo `.glb`, um `.onnx`) era recusada no passo `diff` sem motivo na mensagem: o diff passava do limite de leitura de 1 MiB. O limite subiu para 1 GiB, e uma recusa por erro do processo agora mostra o erro (`ENOBUFS` e afins).
+- **O gate de pergunta com memória não barra mais pela branch citada (#730).** Uma pergunta que só repetia o nome de uma branch ou caminho (`refactor/<cliente>-<demanda>`) casava termos com a memória do projeto e barrava o fim de turno ("Stop hook error"), sem que a memória respondesse a pergunta. Palavra com barra (caminho, branch) deixa de contar como assunto. Nome de arquivo sem barra, como `.rainforest-gate-off`, continua contando.
+- **O gate de publicação nomeia o remoto público e respeita push desligado (#723).** Num fork com `origin` privado e `upstream` público, a mensagem dizia só "visibilidade pública"; agora diz qual remoto é público (`o remoto 'upstream' (dono/repo) é público`). E um remoto com o push desligado (`git remote set-url --push upstream no_push`) deixa de contar, porque um push não chega a ele.
+
+## 2.17.1 — 2026-11-18
+
+Dois bloqueios falsos a menos, sem abrir o que cada gate protege.
+
+- **A portaria reconhece o trilho do protheus aberto na pasta do cliente (#728, #729).** Num repositório multi-cliente, o `.gates.json` do trabalho fica em `<cliente>/docs/plans/`, e a portaria só lia `<raiz>/docs/plans/`. Com isso, o `protheus-implementer` era barrado com o trilho aberto. Agora:
+  - ela lê também `<raiz>/<pasta>/docs/plans/*.gates.json`, para cada pasta de primeiro nível que não começa com `.`;
+  - um `.gates.json` sem campo `branch` também abre quando os commits da branch (contra o merge-base com a padrão do remoto) tocam o próprio arquivo ou o plano e o design que ele declara. Assim, um trabalho que passa mais de um dia sem mexer no `.gates.json` não volta a ser barrado. Mudança ainda não commitada não conta, e sem remoto ou sem merge-base essa via não abre;
+  - o trilho protheus aberto libera o agente que escreve mesmo quando a raiz também tem `docs/rainforest/estado/`. Nesse caso, só vale o `.gates.json` ligado à branch: campo `branch` igual à branch atual, ou presente nos commits dela. A regra de "modificado há menos de um dia" não vale aqui, porque um `git worktree add` renova a data de todo arquivo;
+  - a recusa diz onde procurou o `.gates.json`.
+- **`gh api` não confere mais o nome da conta ou do repositório de destino no endpoint (#726).** Em `gh api orgs/<org>/teams -X POST ...`, o nome da org na lista privada barrava a chamada, mas ele só identifica a conta que já existe. Quando o endpoint começa por `orgs/` ou `users/`, o segmento seguinte deixa de ser conferido; quando começa por `repos/`, os dois seguintes. O resto do caminho continua conferido: `PUT repos/<dono>/<repo>/contents/<arquivo>` com um termo privado no nome do arquivo ainda barra, inclusive em `contents/docs/users/<termo>.md`. O corpo que chega por pipe ou por `<<<` também continua conferido. A query string, os campos (`-f`, `-F`) e os corpos de `--input` também continuam conferidos.
+
+## 2.17.0 — 2026-11-17
+
+Quatro gates deixam de barrar formas que não escondiam nada. Antes, cada uma dessas formas aparecia como "hook error" e o modelo reescrevia o comando para contornar. Os números são da semana anterior, medidos nos transcripts das duas contas.
+
+- **`gate-agente-em-voo` só barra em sessão não interativa (`claude -p`, SDK).** Os 121 bloqueios da semana foram todos de sessão interativa. Nela, o agente em background avisa quando termina e abre um turno novo, então encerrar o turno para esperá-lo é o normal. A sessão conta como interativa quando `CLAUDE_CODE_ENTRYPOINT` é `cli` ou, sem a variável, quando o transcript diz `entrypoint: "cli"`. Qualquer outro valor, ou falha de leitura, barra como antes.
+- **`gate-mensagem-commit` lê a mensagem de `git commit -F - <<'EOF'`.** Com o delimitador entre aspas, o texto do heredoc é literal, então o gate confere assunto e corpo como já fazia com `-F <arquivo>`. Esse caso respondia por 38 bloqueios de "mensagem não resolvível". Vale só a forma direta: o `git commit` na primeira linha do comando, precedido no máximo de `cd` e `git add` com caminhos literais, e seguido no máximo de `&& git push` na mesma linha. Heredoc sem aspas, here-string (`<<<`), mensagem vinda por pipe e qualquer outra forma dessa linha continuam barrando. Só o primeiro `git commit` do comando é conferido, como já era com `-m`.
+- **`gate-fechar-issue` julga o próprio segmento do `gh pr merge`.** Passam a ser aceitas `cd <caminho> && gh pr merge N`, `gh pr view N; gh pr merge N` e `gh pr merge N 2>&1 | tail -2`, que somaram 31 bloqueios de "não está sozinho no comando". O que vem antes do merge precisa ser inerte:
+  - um `cd` para caminho literal, sem glob e sem `~` ou `-` no começo;
+  - ou uma leitura `gh pr view|checks|status`.
+
+  Depois do merge, uma leitura `gh pr view|checks|status` também passa: conferir o estado logo após o merge é a forma comum. Variável, `$(...)`, wrapper e um segundo `gh` disfarçado continuam barrando. Um merge cujo repositório o gate não consegue saber também barra, e a mensagem pede `--repo` ou a URL do PR.
+- **`gate-staging-total` não lê mais um script node, python e afins como se fosse shell.** Um heredoc citado que vira arquivo rodado por `node`, `python`, `perl`, `ruby`, `deno` ou `bun` é procurado como texto, e só barra se tiver `git add -A`/`.`/`-u` ou `git commit -a`. Antes, um regex de JavaScript lido como shell virava "comando dinâmico". Com `bash`, `sh` ou `pwsh`, o corpo continua sendo lido como shell.
+- **Migrar os gates para mod foi avaliado e descartado.** O mod recebe a mesma string de comando, então recusaria as mesmas formas. Além disso, o fim de turno em mod não bloqueia, e a ponte Codex não roda mods. Recusar com JSON (`permissionDecision: deny`) no lugar do exit 2 também foi medido: o rótulo "hook error" continua o mesmo.
+
+## 2.16.1 — 2026-11-16
+
+- **O gate de publicação confere `gh api`, `gh release` e `gh gist`.** Com um termo da sua lista privada no texto, estas escritas são barradas quando o destino é público:
+  - `gh api` de escrita (`-f`, `--raw-field`, `-F`, `--field`, `-F campo=@arquivo` e `--input arquivo`), com o destino tirado do endpoint `repos/<dono>/<repo>`. Uma query de `graphql` conta como escrita com `mutation` ou com o corpo vindo de arquivo (`--input`, `-F query=@arquivo`). Quando o destino não sai do endpoint (`graphql`, `user`, `orgs`, `--hostname`), ele é desconhecido, e um termo barra mesmo em repositório privado. Use `:owner/:repo` em vez de `{owner}/{repo}`: as chaves sem aspas partem o comando na leitura do gate, e o campo depois delas não é visto;
+  - `gh release create` e `gh release edit` com `--notes`, `-n`, `--notes-file`, `-F`, `--title` ou `-t`;
+  - `gh gist create --public`, incluindo os arquivos e a descrição.
+
+  Um gist sem `--public` é secreto e passa.
+- **Essas três famílias são lidas como o `gh` recebe o comando.** No `gh api`, flags agrupadas (`-ifbody=`) se desagrupam, e uma flag que pede valor consome o token seguinte, mesmo que comece com `-`. Assim, `-p -XGET` não vira método. No Bash, a contrabarra fora de aspas escapa o caractere seguinte, então `a\pi`, `\-f` e `\--public` são lidos como `api`, `-f` e `--public`. Um token com `$'...'` ou `$"..."` deixa o comando ilegível, e ele barra se tiver termo. `gh issue`, `gh pr` e todo comando de PowerShell continuam lidos como antes.
+- **Arquivo de corpo com BOM e com `~`.** Um `--body-file` gravado em UTF-16 pelo PowerShell agora é lido, e `~/x.md` é procurado no HOME.
+- **Continua passando:**
+  - o corpo vindo de stdin;
+  - um valor que só se resolve na hora, como `$f` ou `$(...)`.
+
+  Um termo escrito no próprio comando continua sendo barrado.
+
+## 2.16.0 — 2026-11-15
+
+- **`bash -c` lê só o script, que é a primeira palavra depois do `-c`.** As palavras seguintes são `$0`, `$1` e não rodam como comando. Um `--` antes do script é pulado. Opção agrupada ou citada que esconde o `-c` (`-co`, `-oc`, `bash -c '-o' errexit`) deixa a leitura ilegível e o gate barra. Um `gh` como palavra depois do script também barra. Isso fecha as Issues #699, #703 e #708.
+- **`exec -a <nome>`, `builtin` e `cmd //c` não escondem mais o comando.** O `exec -a` consome o nome, o `builtin` repassa o comando, e o `cmd` aceita `//c` e `//k` além de `/c` e `/k`. Fecha a Issue #703 e a #694.
+- **`$IFS` vale espaço para os dois gates.** No comando inteiro, `$IFS` e `${IFS}` viram espaço na leitura do gate de fechamento e do gate de subagente. Por isso `gh$IFS issue close 12` barra. Nenhuma outra variável é expandida. Fecha a Issue #694.
+- **Linha com `#` e contrabarra no fim é lida das duas formas.** Uma lê o `#` como comentário, e a contrabarra não continua nada. A outra junta as linhas, como o bash faz quando o `#` está entre aspas. O gate só barra quando uma das duas leituras fecha Issue ou mergeia, então `gh issue comment 5 --body "ver #3" ` com a opção na linha de baixo continua passando.
+- **`eval` é lido depois da remoção de aspas.** O gate de subagente confere o texto que o `eval` executa, já sem as aspas e contrabarras que o bash remove. Esse texto é o script que o gate lê, e o `--` antes dele é pulado. Por isso `eval 'g'"h issue close 12"`, `eval '$'"'gh' issue comment 5"` e `eval \$\'gh\'" issue comment 5"` barram. Um `$'` dentro de aspas no texto final, como a âncora em `eval "grep 'x$' f"`, continua passando.
+- **Palavra com aspa e contrabarra chega inteira ao wrapper.** No gate de subagente, `eval "gh"\ issue\ close\ 12` e `bash -c "eval \"gh issue comment 5 --body hi\""` eram remontados pela primeira aspa e perdiam o `gh`. A palavra mista com contrabarra agora segue com o texto original, e as duas formas barram. O nome do executável continua lido pelo valor, então `"ba"s\h -c "gh issue close 12"` barra no gate de fechamento.
+- **Here-string que alimenta shell.** No gate de subagente, `bash <<< $'gh ...'` é lido como script. Com `bash ./x.sh <<< "$a"`, o here-string é dado do script, salvo se o caminho passar por `/dev`, `/proc`, variável ou glob. `pwsh x.ps1` roda arquivo. No `powershell.exe`, o posicional é `-Command`.
+- **Comentário lido como o shell lê.** Uma aspa dentro de `# ...` não esconde mais a linha seguinte. Um `#` que talvez não seja comentário, como depois de `$(...)`, de espaço escapado, de `${`, de `((`, de `$[` ou de `[[`, barra se tiver `gh`. No PowerShell, `<# ... #>` é bloco.
+- **Quatro resíduos da #692 foram fechados.** A contagem de parênteses do `"$(...)"` pula o `${...}` inteiro. A palavra do here-string que começa com `$'` ou `$"` é lida até a aspa que fecha. No PowerShell, a crase escapa o caractere seguinte. O teto do gate passa a ser um orçamento de caracteres varridos, e não mais um número de chamadas. Estourado o orçamento, o gate barra sempre.
+- **O resto do comando depois de um heredoc começa depois do delimitador.** Antes, o último caractere do delimitador colava no comando seguinte (`novo.mdF`). Isso vale para os dois gates que leem heredoc. Fecha a Issue #706.
+- **Modelo de ameaça escrito.** O gate protege contra `gh` de escrita escondido pelas formas acima. Ficam fora: comando montado por variável que não seja `$IFS`, por substituição que precisa executar, ou por codificação (base64, `printf %b`), e a leitura de arquivo de script em disco. Achado fora desse modelo não reabre o fluxo e não vira Issue.
 
 ## 2.15.0 — 2026-11-15
 
